@@ -295,7 +295,7 @@
     const keyParam = (params.get('key') || '').trim();
 
     let updated = false;
-    if (gasParam && /^https:\/\/script\.google\.com\//.test(gasParam)) {
+    if (gasParam && /^https:\/\/script\.google\.com\/.*\/exec(?:\?|$)/.test(gasParam)) {
       state.settings.gasUrl = normalizeGasUrl(gasParam);
       updated = true;
     }
