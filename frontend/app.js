@@ -57,8 +57,9 @@
     lastPointer: null,
     pointerAnimId: null,
     audioCtx: null,
-    // 映像回転パイプライン
+    // 映像回転・横長(16:9)クロップパイプライン
     rotationDeg: 0,
+    isLandscapeCrop: true,
     rawLocalVideoTrack: null,
     rotatedVideoTrack: null,
     rotationVideo: null,
@@ -160,6 +161,8 @@
       'pointer-duration-group',
       'more-controls-menu',
       'btn-close-more-menu',
+      'btn-landscape-crop',
+      'landscape-crop-badge',
       'btn-rotate-video',
       'rotate-angle-badge',
       'btn-open-pointer-settings',
@@ -583,8 +586,8 @@
     const newVideoTrack = newStream.getVideoTracks()[0];
     state.rawLocalVideoTrack = newVideoTrack;
 
-    if (prevDeg !== 0) {
-      await applyVideoRotation(prevDeg);
+    if (state.rotationDeg !== 0 || state.isLandscapeCrop) {
+      await applyVideoTransform();
     } else {
       await replaceOutgoingVideoTrack(newVideoTrack);
     }
@@ -639,18 +642,27 @@
     }
   }
 
-  async function applyVideoRotation(deg) {
-    state.rotationDeg = ((deg % 360) + 360) % 360;
+  function syncVideoTransformBadges() {
     if (el['rotate-angle-badge']) {
       el['rotate-angle-badge'].textContent = state.rotationDeg + '°';
     }
+    if (el['landscape-crop-badge']) {
+      el['landscape-crop-badge'].textContent = state.isLandscapeCrop ? 'ON' : 'OFF';
+    }
+  }
+
+  async function applyVideoTransform() {
+    state.rotationDeg = ((state.rotationDeg % 360) + 360) % 360;
+    syncVideoTransformBadges();
 
     if (!state.rawLocalVideoTrack || state.rawLocalVideoTrack.readyState !== 'live') {
-      showToast('カメラ映像が利用できないため回転できません。', 'warn');
+      if (state.rotationDeg !== 0) {
+        showToast('カメラ映像が利用できないため映像変換できません。', 'warn');
+      }
       return;
     }
 
-    if (state.rotationDeg === 0) {
+    if (state.rotationDeg === 0 && !state.isLandscapeCrop) {
       stopRotationPipeline(true);
       return;
     }
@@ -676,22 +688,34 @@
     const vw = srcVideo.videoWidth || 1280;
     const vh = srcVideo.videoHeight || 720;
     const swap = state.rotationDeg === 90 || state.rotationDeg === 270;
-
-    const canvas = document.createElement('canvas');
-    canvas.width = swap ? vh : vw;
-    canvas.height = swap ? vw : vh;
-    const ctx = canvas.getContext('2d');
     const rad = (state.rotationDeg * Math.PI) / 180;
+
+    const calcTargetSize = (w, h) => {
+      const rotW = swap ? h : w;
+      const rotH = swap ? w : h;
+      const outW = Math.max(2, rotW & ~1);
+      // 縦持ち(rotW < rotH)のとき中央16:9横長に切り出す
+      const rawOutH = (state.isLandscapeCrop && rotW < rotH)
+        ? Math.round((outW * 9) / 16)
+        : rotH;
+      const outH = Math.max(2, rawOutH & ~1);
+      return { outW, outH };
+    };
+
+    const initialSize = calcTargetSize(vw, vh);
+    const canvas = document.createElement('canvas');
+    canvas.width = initialSize.outW;
+    canvas.height = initialSize.outH;
+    const ctx = canvas.getContext('2d');
 
     const drawFrame = () => {
       if (!srcVideo || srcVideo.readyState < 2) return;
       const curW = srcVideo.videoWidth || vw;
       const curH = srcVideo.videoHeight || vh;
-      const targetW = swap ? curH : curW;
-      const targetH = swap ? curW : curH;
-      if (canvas.width !== targetW || canvas.height !== targetH) {
-        canvas.width = targetW;
-        canvas.height = targetH;
+      const { outW, outH } = calcTargetSize(curW, curH);
+      if (canvas.width !== outW || canvas.height !== outH) {
+        canvas.width = outW;
+        canvas.height = outH;
       }
       ctx.save();
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -702,21 +726,31 @@
     };
 
     drawFrame();
-    const rotatedStream = canvas.captureStream(25);
-    const rotatedTrack = rotatedStream.getVideoTracks()[0];
+    const transformedStream = canvas.captureStream(25);
+    const transformedTrack = transformedStream.getVideoTracks()[0];
 
     state.rotationVideo = srcVideo;
     state.rotationCanvas = canvas;
-    state.rotatedVideoTrack = rotatedTrack;
+    state.rotatedVideoTrack = transformedTrack;
     state.rotationTimerId = setInterval(drawFrame, 40);
 
-    await replaceOutgoingVideoTrack(rotatedTrack);
+    await replaceOutgoingVideoTrack(transformedTrack);
   }
 
   async function rotateLocalVideo() {
-    const nextDeg = (state.rotationDeg + 90) % 360;
-    await applyVideoRotation(nextDeg);
-    showToast('カメラ映像を ' + nextDeg + '° に回転しました');
+    state.rotationDeg = (state.rotationDeg + 90) % 360;
+    await applyVideoTransform();
+    showToast('カメラ映像を ' + state.rotationDeg + '° に回転しました');
+  }
+
+  async function toggleLandscapeCrop() {
+    state.isLandscapeCrop = !state.isLandscapeCrop;
+    await applyVideoTransform();
+    showToast(
+      state.isLandscapeCrop
+        ? '横長(16:9)配信モードを ON にしました（縦持ちのまま横長で送信）'
+        : '横長(16:9)配信モードを OFF にしました（カメラ原寸で送信）'
+    );
   }
 
   function toggleMic() {
@@ -868,6 +902,7 @@
     state.isPointerMode = true;
     state.isFullscreenUi = false;
     state.rotationDeg = 0;
+    state.isLandscapeCrop = state.side === 'field';
     state.peerCanRelaySave = false;
     state.relayIncoming = {};
     state.relayPending = {};
@@ -883,6 +918,9 @@
     try {
       state.localStream = await acquireInitialMedia(state.side);
       state.rawLocalVideoTrack = state.localStream.getVideoTracks()[0] || null;
+      if (state.rawLocalVideoTrack && state.isLandscapeCrop) {
+        await applyVideoTransform();
+      }
     } catch (mediaErr) {
       showToast(mediaErr.message, 'error');
       return;
@@ -894,7 +932,7 @@
     el['call-view'].classList.remove('hidden');
     el['call-view'].classList.remove('is-fullscreen-ui');
     el['fullscreen-floating-bar'].classList.add('hidden');
-    el['rotate-angle-badge'].textContent = '0°';
+    syncVideoTransformBadges();
     el['topbar-site-name'].textContent = state.siteName;
     el['topbar-room-id'].textContent = state.roomId;
     el['waiting-room-id'].textContent = state.roomId;
@@ -2817,6 +2855,9 @@
     el['btn-toggle-mic'].addEventListener('click', toggleMic);
     el['btn-more-controls'].addEventListener('click', toggleMoreMenu);
     el['btn-close-more-menu'].addEventListener('click', closeAllPopovers);
+    el['btn-landscape-crop'].addEventListener('click', () => {
+      toggleLandscapeCrop();
+    });
     el['btn-rotate-video'].addEventListener('click', () => {
       rotateLocalVideo();
     });
