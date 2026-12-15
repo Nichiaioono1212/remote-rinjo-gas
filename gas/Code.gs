@@ -253,6 +253,9 @@ function doPost(e) {
       case 'list_rooms':
         return createJsonResponse_(handleListRooms_(auth));
 
+      case 'list_records':
+        return createJsonResponse_(handleListRecords_(config, payload, auth));
+
       case 'save_snapshot':
         return createJsonResponse_(handleSaveSnapshot_(config, payload));
 
@@ -482,6 +485,7 @@ function handleSummarizeMeeting_(config, payload) {
   const sitePageId = sanitizeText_(payload.sitePageId || '', 64);
   const roomId = sanitizeText_(payload.roomId || 'unknown', 60);
   const participants = sanitizeText_(payload.participants || '山田太郎', 200);
+  const purpose = payload.purpose === 'patrol' ? 'patrol' : 'inspection';
 
   const snapshotLines = snapshots.map(function (s, idx) {
     return (idx + 1) + '. [' + (s.timestamp || '') + '] '
@@ -532,6 +536,7 @@ function handleSummarizeMeeting_(config, payload) {
         siteName: siteName,
         sitePageId: sitePageId,
         participants: participants,
+        purpose: purpose,
         summary: summary,
         transcript: transcript,
         snapshots: snapshots,
@@ -1208,7 +1213,8 @@ function createNotionMinutesPage_(config, data) {
   const dsMeta = resolved.meta;
   const sitePageId = data.sitePageId || findNotionSitePageId_(config, data.siteName);
   const employeePageIds = findNotionEmployeePageIds_(config, data.participants);
-  const titleText = '[AI議事録] ' + data.siteName + ' (' + data.timestampStr + ')';
+  const titleText = (data.purpose === 'patrol' ? '[AI議事録/安全パトロール] ' : '[AI議事録] ')
+    + data.siteName + ' (' + data.timestampStr + ')';
   const properties = buildAdaptiveNotionProperties_(dsMeta, titleText, {
     siteName: data.siteName,
     sitePageId: sitePageId,
@@ -1379,6 +1385,7 @@ function handleRegisterRoom_(payload, auth, config) {
     sitePageId: sanitizeText_(payload.sitePageId || '', 64),
     hostName: sanitizeText_(payload.hostName || '山田太郎', 40),
     hostSide: payload.hostSide === 'office' ? 'office' : 'field',
+    purpose: payload.purpose === 'patrol' ? 'patrol' : 'inspection',
     hostEmpId: hostEmpId,
     visibility: visibility,
     targetEmpId: targetEmpId,
@@ -1480,7 +1487,8 @@ function sendRoomInviteEmails_(config, record) {
     }
 
     const sideLabel = record.hostSide === 'office' ? '会社・事務所' : '現場';
-    const subject = '【遠隔臨場】' + record.siteName + ' の呼び出し（' + record.hostName + '）';
+    const purposeTag = record.purpose === 'patrol' ? '【安全パトロール】' : '【遠隔臨場】';
+    const subject = purposeTag + record.siteName + ' の呼び出し（' + record.hostName + '）';
     const bodyLines = [
       empName + ' 様',
       '',
@@ -1559,6 +1567,79 @@ function handleListRooms_(auth) {
     ok: true,
     rooms: list,
   };
+}
+
+function handleListRecords_(config, payload, auth) {
+  if (!config.notionToken || !config.recordDataSourceId) {
+    return { ok: true, records: [], warning: 'Notion記録DBが未設定です。' };
+  }
+
+  const resolved = resolveDataSourceId_(config, config.recordDataSourceId);
+  const sorts = [{ property: '記録日時', direction: 'descending' }];
+  const filterSiteId = extractNotionId_(payload.sitePageId || '');
+  const personalSiteIds = (auth && auth.employee && Array.isArray(auth.employee.siteIds))
+    ? auth.employee.siteIds
+    : [];
+  const scopeAll = payload.scope === 'all';
+
+  let filter = null;
+  if (filterSiteId) {
+    filter = { property: '現場', relation: { contains: filterSiteId } };
+  }
+
+  const body = { page_size: 40, sorts: sorts };
+  if (filter) body.filter = filter;
+
+  const res = notionRequest_(config, '/data_sources/' + encodeURIComponent(resolved.dataSourceId) + '/query', 'post', body);
+  const pages = Array.isArray(res.results) ? res.results : [];
+
+  const records = [];
+  pages.forEach(function (page) {
+    const props = page.properties || {};
+    const siteRelIds = (props['現場'] && Array.isArray(props['現場'].relation))
+      ? props['現場'].relation.map(function (r) { return r.id; })
+      : [];
+    if (!filterSiteId && !scopeAll && personalSiteIds.length > 0) {
+      const hasMatch = siteRelIds.some(function (id) { return personalSiteIds.indexOf(id) !== -1; });
+      if (!hasMatch) return;
+    }
+
+    const title = extractNotionPlainText_(props['タイトル']) || '(無題)';
+    const siteName = extractNotionPlainText_(props['現場名']) || '';
+    const author = extractNotionPlainText_(props['撮影者']) || '';
+    const comment = extractNotionPlainText_(props['コメント']) || '';
+    const category = (props['種別'] && props['種別'].select && props['種別'].select.name)
+      ? props['種別'].select.name
+      : '';
+    const dateStart = (props['記録日時'] && props['記録日時'].date && props['記録日時'].date.start)
+      ? props['記録日時'].date.start
+      : (page.created_time || '');
+    const driveUrl = (props['画像URL'] && props['画像URL'].url) ? props['画像URL'].url : '';
+
+    let imageUrl = '';
+    const filesArr = (props['画像'] && Array.isArray(props['画像'].files)) ? props['画像'].files : [];
+    if (filesArr.length > 0) {
+      const f = filesArr[0];
+      if (f.file && f.file.url) imageUrl = f.file.url;
+      else if (f.external && f.external.url) imageUrl = f.external.url;
+    }
+
+    records.push({
+      id: page.id,
+      title: title,
+      siteName: siteName,
+      siteId: siteRelIds[0] || '',
+      author: author,
+      comment: comment,
+      category: category,
+      date: dateStart,
+      imageUrl: imageUrl,
+      driveUrl: driveUrl,
+      notionUrl: page.url || '',
+    });
+  });
+
+  return { ok: true, records: records.slice(0, 30) };
 }
 
 /**

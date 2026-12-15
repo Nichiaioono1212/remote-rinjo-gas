@@ -376,6 +376,20 @@ body.is-personal-auth .btn-settings:hover {
   color: #d8b4fe;
 }
 
+.room-scope-pill.is-patrol {
+  background: rgba(234, 179, 8, 0.22);
+  color: #fde047;
+}
+
+.past-records-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
 .live-dot {
   width: 10px;
   height: 10px;

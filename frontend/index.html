@@ -35,6 +35,10 @@
           <span id="personal-user-name">社員</span>
           <small class="hide-xs">（認証済）</small>
         </span>
+        <button type="button" id="btn-open-past-records" class="btn btn-outline btn-settings hidden" title="過去の臨場記録を見る">
+          <span>📚</span>
+          <span class="settings-label">過去記録</span>
+        </button>
         <button type="button" id="btn-open-settings-lobby" class="btn btn-outline btn-settings" title="保存先・接続設定">
           <span>⚙️</span>
           <span class="settings-label">設定</span>
@@ -161,6 +165,10 @@
         </div>
 
         <div class="create-room-panel">
+          <div id="create-purpose-group" class="side-toggle-group" role="group" aria-label="臨場の用途">
+            <button type="button" class="side-toggle-btn is-active" data-purpose="inspection">🏗️ 遠隔臨場（検査）</button>
+            <button type="button" class="side-toggle-btn" data-purpose="patrol">🦺 安全パトロール</button>
+          </div>
           <div id="create-side-group" class="side-toggle-group" role="group" aria-label="ルーム作成時の立場">
             <button type="button" class="side-toggle-btn is-active" data-side="field">📱 現場側（カメラ）</button>
             <button type="button" class="side-toggle-btn" data-side="office">💻 会社側（確認）</button>
@@ -457,6 +465,7 @@
             <button type="button" class="chip" data-category="是正指示">是正指示</button>
             <button type="button" class="chip" data-category="納まり確認">納まり確認</button>
             <button type="button" class="chip" data-category="寸法確認">寸法確認</button>
+            <button type="button" class="chip" data-category="安全パトロール">🦺 安全パトロール</button>
           </div>
         </div>
 
@@ -653,6 +662,35 @@
           <button type="button" class="btn btn-secondary btn-lg" data-close-modal="settings-modal">キャンセル</button>
           <button type="button" id="btn-save-settings" class="btn btn-primary btn-lg">設定を保存</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       6. 過去の臨場記録モーダル（担当現場・Notion DB直結）
+  ========================================================== -->
+  <div id="past-records-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="past-records-title">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h2 id="past-records-title">📚 過去の臨場・パトロール記録</h2>
+        <button type="button" class="btn-icon-close" data-close-modal="past-records-modal" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="past-records-toolbar">
+          <div id="past-records-filter-group" class="chip-group">
+            <button type="button" class="chip active" data-filter="all">すべて</button>
+            <button type="button" class="chip" data-filter="安全パトロール">🦺 安全パトロール</button>
+            <button type="button" class="chip" data-filter="是正指示">⚠️ 是正指示</button>
+            <button type="button" class="chip" data-filter="AI議事録">📝 AI議事録</button>
+          </div>
+          <button type="button" id="btn-reload-past-records" class="btn btn-sm btn-secondary">🔄 更新</button>
+        </div>
+        <div id="past-records-list" class="history-list">
+          <p class="empty-text">読み込み中...</p>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary btn-lg" data-close-modal="past-records-modal">閉じる</button>
       </div>
     </div>
   </div>

@@ -33,6 +33,7 @@
     settings: { ...DEFAULT_SETTINGS },
     role: 'host', // 'host' (ルーム作成側) | 'guest' (参加側)
     side: 'field', // 'field' (現場側・外カメラ) | 'office' (会社・監督員側)
+    purpose: 'inspection', // 'inspection' (通常の遠隔臨場) | 'patrol' (安全パトロール)
     roomId: '',
     siteName: '',
     userName: '山田太郎',
@@ -92,6 +93,8 @@
     showAllWaitingRooms: false,
     waitingRoomsTimerId: null,
     activeRooms: [],
+    pastRecords: [],
+    pastRecordsFilter: 'all',
   };
 
   // DOM 参照
@@ -104,6 +107,7 @@
       'call-view',
       'personal-user-badge',
       'personal-user-name',
+      'btn-open-past-records',
       'btn-open-settings-lobby',
       'settings-badge-lobby',
       'waiting-rooms-card',
@@ -134,6 +138,7 @@
       'user-name-group',
       'select-user-name',
       'input-user-name',
+      'create-purpose-group',
       'create-side-group',
       'select-room-visibility',
       'select-target-employee',
@@ -234,6 +239,10 @@
       'setting-peer-port',
       'btn-reset-settings',
       'btn-save-settings',
+      'past-records-modal',
+      'past-records-filter-group',
+      'btn-reload-past-records',
+      'past-records-list',
     ];
     ids.forEach((id) => {
       el[id] = document.getElementById(id);
@@ -308,11 +317,39 @@
     });
   }
 
+  function getSelectedPurpose(fallback = 'inspection') {
+    const group = el['create-purpose-group'];
+    if (!group) return fallback;
+    const active = group.querySelector('.side-toggle-btn.is-active');
+    const p = active && active.dataset ? active.dataset.purpose : '';
+    return p === 'patrol' || p === 'inspection' ? p : fallback;
+  }
+
+  function setSelectedPurpose(purpose) {
+    const group = el['create-purpose-group'];
+    if (!group) return;
+    const target = purpose === 'patrol' ? 'patrol' : 'inspection';
+    group.querySelectorAll('.side-toggle-btn').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.purpose === target);
+    });
+  }
+
+  function bindPurposeToggleGroup() {
+    const group = el['create-purpose-group'];
+    if (!group) return;
+    group.querySelectorAll('.side-toggle-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setSelectedPurpose(btn.dataset.purpose);
+      });
+    });
+  }
+
   function applyUrlParameters() {
     const params = new URLSearchParams(window.location.search);
     const roomParam = (params.get('room') || '').trim();
     const siteParam = (params.get('site') || '').trim();
     const sideParam = (params.get('side') || '').trim();
+    const purposeParam = (params.get('purpose') || '').trim();
     const gasParam = (params.get('gas') || '').trim();
     const empParam = (params.get('emp') || '').trim();
     const keyParam = (params.get('key') || '').trim();
@@ -348,6 +385,7 @@
       }
       state.inviteHasSideParam = sideParam === 'field' || sideParam === 'office';
       const inviteSide = state.inviteHasSideParam ? sideParam : 'office';
+      state.purpose = purposeParam === 'patrol' ? 'patrol' : 'inspection';
       setSelectedSide('invite-side-group', inviteSide);
       setSelectedSide('join-side-group', inviteSide);
       el['invite-card'].classList.remove('hidden');
@@ -426,6 +464,9 @@
       url.searchParams.set('site', state.siteName);
     }
     url.searchParams.set('side', state.side === 'office' ? 'field' : 'office');
+    if (state.purpose === 'patrol') {
+      url.searchParams.set('purpose', 'patrol');
+    }
     if (state.settings.includeGasInInvite && state.settings.gasUrl) {
       url.searchParams.set('gas', state.settings.gasUrl);
     }
@@ -893,7 +934,7 @@
     return opts;
   }
 
-  async function startSession(role, roomId, siteName, userName, side = 'field') {
+  async function startSession(role, roomId, siteName, userName, side = 'field', purpose = 'inspection') {
     if (typeof window.Peer !== 'function') {
       showToast('通信ライブラリの読み込みに失敗しました。ネットワーク接続を確認してください。', 'error');
       return;
@@ -901,6 +942,7 @@
 
     state.role = role;
     state.side = side === 'office' ? 'office' : 'field';
+    state.purpose = purpose === 'patrol' ? 'patrol' : 'inspection';
     state.roomId = roomId;
     state.siteName = siteName || '未指定現場';
     state.userName = userName || '山田太郎';
@@ -917,6 +959,12 @@
     state.snapshots = [];
     state.pointers = [];
     state.lastPointer = null;
+    state.selectedCategory = state.purpose === 'patrol' ? '安全パトロール' : '現場確認';
+    if (el['category-chips']) {
+      el['category-chips'].querySelectorAll('.chip').forEach((chip) => {
+        chip.classList.toggle('active', chip.dataset.category === state.selectedCategory);
+      });
+    }
 
     // ユーザー名・現場名を次回向けに記憶
     state.settings.lastUserName = state.userName;
@@ -981,6 +1029,7 @@
             sitePageId: state.selectedSitePageId,
             hostName: state.userName,
             hostSide: state.side,
+            purpose: state.purpose,
             visibility: state.roomVisibility,
             targetEmpId: state.targetEmpId,
             targetEmpName: state.targetEmpName,
@@ -1094,6 +1143,7 @@
         userName: state.userName,
         role: state.role,
         side: state.side,
+        purpose: state.purpose,
         siteName: state.siteName,
         sitePageId: state.selectedSitePageId,
         canRelaySave: Boolean(state.settings.gasUrl),
@@ -1106,6 +1156,15 @@
         case 'hello':
           state.peerName = msg.userName || '相手';
           state.peerSide = msg.side === 'office' || msg.side === 'field' ? msg.side : '';
+          if (msg.purpose === 'patrol' && state.purpose !== 'patrol') {
+            state.purpose = 'patrol';
+            state.selectedCategory = '安全パトロール';
+            if (el['category-chips']) {
+              el['category-chips'].querySelectorAll('.chip').forEach((chip) => {
+                chip.classList.toggle('active', chip.dataset.category === state.selectedCategory);
+              });
+            }
+          }
           state.peerCanRelaySave = Boolean(msg.canRelaySave);
           if (state.role === 'guest' && msg.siteName && state.siteName === '未指定現場') {
             state.siteName = msg.siteName;
@@ -2210,6 +2269,7 @@
         siteName: state.siteName,
         sitePageId: state.selectedSitePageId,
         participants,
+        purpose: state.purpose,
         transcript,
         snapshots: snapshotMeta,
       };
@@ -2609,6 +2669,11 @@
       el['btn-toggle-room-scope'].classList.toggle('is-active', state.showAllWaitingRooms);
       el['btn-toggle-room-scope'].textContent = state.showAllWaitingRooms ? 'すべて表示中' : '担当・自分宛て';
     }
+
+    // 6. 過去記録ボタン（GAS URL設定済み時のみ表示）
+    if (el['btn-open-past-records']) {
+      el['btn-open-past-records'].classList.toggle('hidden', !state.settings.gasUrl);
+    }
   }
 
   /* =========================================================
@@ -2719,6 +2784,12 @@
       siteSpan.textContent = room.siteName || '未指定現場';
 
       head.appendChild(pill);
+      if (room.purpose === 'patrol') {
+        const patrolPill = document.createElement('span');
+        patrolPill.className = 'room-scope-pill is-patrol';
+        patrolPill.textContent = '🦺 安全パトロール';
+        head.appendChild(patrolPill);
+      }
       if (room.visibility === 'person') {
         const scopePill = document.createElement('span');
         scopePill.className = 'room-scope-pill is-person';
@@ -2758,7 +2829,7 @@
           state.selectedSitePageId = room.sitePageId;
         }
         const joinSide = isOfficeHost ? 'field' : 'office';
-        startSession('guest', room.roomId, room.siteName || '未指定現場', userName, joinSide);
+        startSession('guest', room.roomId, room.siteName || '未指定現場', userName, joinSide, room.purpose || 'inspection');
       });
 
       item.appendChild(info);
@@ -2786,12 +2857,128 @@
   }
 
   /* =========================================================
+     過去の臨場記録（ロビーからNotion DB直結閲覧）
+  ========================================================== */
+  function openPastRecordsModal() {
+    openModal('past-records-modal');
+    loadPastRecords(false);
+  }
+
+  async function loadPastRecords(showFeedback = false) {
+    const listEl = el['past-records-list'];
+    if (!state.settings.gasUrl) {
+      listEl.innerHTML = '<p class="empty-text">GAS URLを設定すると過去の記録を表示できます。</p>';
+      return;
+    }
+    listEl.innerHTML = '<p class="empty-text">読み込み中...</p>';
+    try {
+      const res = await postToGas({
+        action: 'list_records',
+        sitePageId: state.isPersonalAuth ? '' : (state.selectedSitePageId || ''),
+      });
+      state.pastRecords = Array.isArray(res.records) ? res.records : [];
+      renderPastRecords();
+      if (showFeedback) showToast('過去の記録を更新しました');
+    } catch (err) {
+      listEl.innerHTML = '<p class="empty-text">読み込みに失敗しました: ' + err.message + '</p>';
+    }
+  }
+
+  function renderPastRecords() {
+    const listEl = el['past-records-list'];
+    listEl.innerHTML = '';
+
+    const filtered = state.pastRecords.filter((rec) => {
+      if (state.pastRecordsFilter === 'all') return true;
+      return rec.category === state.pastRecordsFilter;
+    });
+
+    if (filtered.length === 0) {
+      listEl.innerHTML = '<p class="empty-text">該当する記録がありません。</p>';
+      return;
+    }
+
+    filtered.forEach((rec) => {
+      const card = document.createElement('div');
+      card.className = 'history-item';
+
+      if (rec.imageUrl) {
+        const img = document.createElement('img');
+        img.className = 'history-thumb';
+        img.src = rec.imageUrl;
+        img.alt = rec.title || '記録写真';
+        img.loading = 'lazy';
+        card.appendChild(img);
+      }
+
+      const body = document.createElement('div');
+      body.className = 'history-meta';
+
+      const title = document.createElement('div');
+      title.className = 'history-title';
+      title.textContent = (rec.category ? '[' + rec.category + '] ' : '') + (rec.siteName || rec.title);
+      body.appendChild(title);
+
+      const sub = document.createElement('div');
+      sub.className = 'history-sub';
+      const dateStr = rec.date ? rec.date.slice(0, 16).replace('T', ' ') : '';
+      sub.textContent = [dateStr, rec.author].filter(Boolean).join(' ／ ');
+      body.appendChild(sub);
+
+      if (rec.comment) {
+        const comment = document.createElement('div');
+        comment.className = 'history-comment';
+        comment.textContent = rec.comment;
+        body.appendChild(comment);
+      }
+
+      const links = document.createElement('div');
+      links.className = 'history-links';
+      if (rec.notionUrl) {
+        const a = document.createElement('a');
+        a.href = rec.notionUrl;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = '📘 Notionで開く';
+        links.appendChild(a);
+      }
+      if (rec.driveUrl) {
+        const a = document.createElement('a');
+        a.href = rec.driveUrl;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = '📁 Driveで見る';
+        links.appendChild(a);
+      }
+      if (links.childNodes.length > 0) {
+        body.appendChild(links);
+      }
+
+      card.appendChild(body);
+      listEl.appendChild(card);
+    });
+  }
+
+  /* =========================================================
      イベントバインド
   ========================================================== */
   function bindEvents() {
+    bindPurposeToggleGroup();
     bindSideToggleGroup('invite-side-group');
     bindSideToggleGroup('create-side-group');
     bindSideToggleGroup('join-side-group');
+
+    el['btn-open-past-records'].addEventListener('click', openPastRecordsModal);
+    el['btn-reload-past-records'].addEventListener('click', () => loadPastRecords(true));
+    el['past-records-filter-group'].addEventListener('click', (ev) => {
+      const chip = ev.target.closest('.chip');
+      if (!chip) return;
+      state.pastRecordsFilter = chip.dataset.filter || 'all';
+      el['past-records-filter-group'].querySelectorAll('.chip').forEach((c) => {
+        c.classList.toggle('active', c === chip);
+      });
+      renderPastRecords();
+    });
 
     // 招待カードからの即参加
     el['btn-join-invited'].addEventListener('click', () => {
@@ -2804,7 +2991,7 @@
         showToast('招待ルーム番号が不正です。', 'error');
         return;
       }
-      startSession('guest', roomId, siteName, userName, side);
+      startSession('guest', roomId, siteName, userName, side, state.purpose);
     });
 
     el['btn-toggle-invite-options'].addEventListener('click', () => {
@@ -2915,6 +3102,7 @@
       const siteName = el['input-site-name'].value.trim() || '未指定現場';
       const userName = el['input-user-name'].value.trim() || '山田太郎';
       const side = getSelectedSide('create-side-group', 'field');
+      const purpose = getSelectedPurpose('inspection');
       state.roomVisibility = el['select-room-visibility'] ? el['select-room-visibility'].value : 'site';
       if (state.roomVisibility === 'person' && !state.targetEmpId) {
         showToast('「特定の個人を指定」を選んだ場合は通知先の相手を選択してください。', 'warn');
@@ -2922,7 +3110,7 @@
         return;
       }
       const roomId = generateRoomId();
-      startSession('host', roomId, siteName, userName, side);
+      startSession('host', roomId, siteName, userName, side, purpose);
     });
 
     // ルーム参加（ゲスト）
@@ -2936,7 +3124,8 @@
       const siteName = el['input-site-name'].value.trim() || '未指定現場';
       const userName = el['input-user-name'].value.trim() || '山田太郎';
       const side = getSelectedSide('join-side-group', 'office');
-      startSession('guest', roomId, siteName, userName, side);
+      const purpose = getSelectedPurpose('inspection');
+      startSession('guest', roomId, siteName, userName, side, purpose);
     });
 
     // 通話上部アクション
