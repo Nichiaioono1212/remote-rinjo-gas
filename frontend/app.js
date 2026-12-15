@@ -55,6 +55,11 @@
     // 音声文字起こし関連
     recognition: null,
     isSpeechActive: false,
+    // マスタ選択肢（現場_DB / 社員_DB）
+    masterSites: [],
+    masterEmployees: [],
+    selectedSitePageId: '',
+    selectedEmployeePageId: '',
   };
 
   // DOM 参照
@@ -70,11 +75,16 @@
       'invite-card',
       'invite-site-label',
       'invite-room-label',
+      'invite-select-user-name',
       'invite-user-name',
       'btn-join-invited',
       'btn-cancel-invite',
       'normal-lobby-card',
+      'btn-reload-masters',
+      'master-status-bar',
+      'select-site-name',
       'input-site-name',
+      'select-user-name',
       'input-user-name',
       'btn-create-room',
       'input-room-id',
@@ -1213,8 +1223,10 @@
         action: 'save_snapshot',
         roomId: state.roomId,
         siteName: state.siteName,
+        sitePageId: state.selectedSitePageId,
         authorName: state.userName,
         authorRole: state.role === 'host' ? '現場側' : '監督員・事務所',
+        employeePageId: state.selectedEmployeePageId,
         category: state.selectedCategory,
         comment: el['snapshot-comment'].value.trim(),
         hasPointer: el['chk-burn-pointer'].checked && state.pendingCapture.pointers.length > 0,
@@ -1439,6 +1451,7 @@
         action: 'summarize_meeting',
         roomId: state.roomId,
         siteName: state.siteName,
+        sitePageId: state.selectedSitePageId,
         participants,
         transcript,
         snapshots: snapshotMeta,
@@ -1537,6 +1550,7 @@
     saveSettingsToStorage();
     closeModal('settings-modal');
     showToast('設定を保存しました');
+    loadMasterOptions(false);
   }
 
   function resetSettings() {
@@ -1585,6 +1599,143 @@
   }
 
   /* =========================================================
+     現場_DB / 社員_DB 選択肢の読み込み
+  ========================================================== */
+  async function loadMasterOptions(showFeedback = false) {
+    const statusBar = el['master-status-bar'];
+    const reloadBtn = el['btn-reload-masters'];
+
+    if (!state.settings.gasUrl) {
+      reloadBtn.classList.add('hidden');
+      statusBar.classList.add('hidden');
+      el['select-site-name'].classList.add('hidden');
+      el['select-user-name'].classList.add('hidden');
+      el['invite-select-user-name'].classList.add('hidden');
+      return;
+    }
+
+    reloadBtn.classList.remove('hidden');
+    reloadBtn.disabled = true;
+
+    try {
+      const res = await postToGas({ action: 'get_master_options' });
+      state.masterSites = Array.isArray(res.sites) ? res.sites : [];
+      state.masterEmployees = Array.isArray(res.employees) ? res.employees : [];
+
+      renderSiteMasterSelect();
+      renderEmployeeMasterSelects();
+
+      if (state.masterSites.length > 0 || state.masterEmployees.length > 0) {
+        statusBar.className = 'master-status-bar';
+        statusBar.textContent =
+          'Notion連携中：現場 ' + state.masterSites.length + '件 / 担当者 ' + state.masterEmployees.length + '名 を読み込みました';
+        statusBar.classList.remove('hidden');
+        if (showFeedback) showToast('現場・社員リストを更新しました');
+      } else {
+        statusBar.className = 'master-status-bar is-warn';
+        statusBar.textContent =
+          '現場_DB・社員_DBの選択肢が0件です。GASスクリプトプロパティに SITE_DATABASE_ID / EMPLOYEE_DATABASE_ID と NOTION_TOKEN を設定してください（このまま直接入力も可能です）。';
+        statusBar.classList.remove('hidden');
+      }
+
+      if (Array.isArray(res.warnings) && res.warnings.length > 0) {
+        statusBar.className = 'master-status-bar is-warn';
+        statusBar.textContent = res.warnings.join(' / ');
+        statusBar.classList.remove('hidden');
+      }
+    } catch (err) {
+      statusBar.className = 'master-status-bar is-warn';
+      statusBar.textContent = '選択肢の取得に失敗しました（直接入力は利用可能）: ' + err.message;
+      statusBar.classList.remove('hidden');
+      if (showFeedback) showToast('リスト取得失敗: ' + err.message, 'warn');
+    } finally {
+      reloadBtn.disabled = false;
+    }
+  }
+
+  function renderSiteMasterSelect() {
+    const select = el['select-site-name'];
+    select.innerHTML = '';
+
+    if (state.masterSites.length === 0) {
+      select.classList.add('hidden');
+      return;
+    }
+
+    const defaultOpt = document.createElement('option');
+    defaultOpt.value = '';
+    defaultOpt.textContent = '-- 現場を選択（現場_DB：' + state.masterSites.length + '件） --';
+    select.appendChild(defaultOpt);
+
+    state.masterSites.forEach((site) => {
+      const opt = document.createElement('option');
+      opt.value = site.id;
+      const prefix = site.isMain ? '★ ' : '';
+      const suffix = site.shortName && site.shortName !== site.name ? '（' + site.shortName + '）' : '';
+      opt.textContent = prefix + site.name + suffix;
+      opt.dataset.siteName = site.name;
+      select.appendChild(opt);
+    });
+
+    const manualOpt = document.createElement('option');
+    manualOpt.value = '__MANUAL__';
+    manualOpt.textContent = '✏️ 直接入力する（リスト外・仮設現場など）';
+    select.appendChild(manualOpt);
+
+    // 現在の入力値と一致する現場があれば自動選択
+    const curName = el['input-site-name'].value.trim();
+    const matched = state.masterSites.find((s) => s.name === curName || s.shortName === curName);
+    if (matched) {
+      select.value = matched.id;
+      state.selectedSitePageId = matched.id;
+    }
+
+    select.classList.remove('hidden');
+  }
+
+  function renderEmployeeMasterSelects() {
+    const targets = [
+      { selectEl: el['select-user-name'], inputEl: el['input-user-name'] },
+      { selectEl: el['invite-select-user-name'], inputEl: el['invite-user-name'] },
+    ];
+
+    targets.forEach(({ selectEl, inputEl }) => {
+      selectEl.innerHTML = '';
+      if (state.masterEmployees.length === 0) {
+        selectEl.classList.add('hidden');
+        return;
+      }
+
+      const defaultOpt = document.createElement('option');
+      defaultOpt.value = '';
+      defaultOpt.textContent = '-- 担当者を選択（社員_DB：' + state.masterEmployees.length + '名） --';
+      selectEl.appendChild(defaultOpt);
+
+      state.masterEmployees.forEach((emp) => {
+        const opt = document.createElement('option');
+        opt.value = emp.id;
+        opt.textContent = emp.role ? emp.name + '（' + emp.role + '）' : emp.name;
+        opt.dataset.empName = emp.name;
+        selectEl.appendChild(opt);
+      });
+
+      const manualOpt = document.createElement('option');
+      manualOpt.value = '__MANUAL__';
+      manualOpt.textContent = '✏️ 直接入力する（社外・協力業者・発注者など）';
+      selectEl.appendChild(manualOpt);
+
+      const curName = inputEl.value.trim();
+      const matched = state.masterEmployees.find((e) => e.name === curName);
+      if (matched) {
+        selectEl.value = matched.id;
+        state.selectedEmployeePageId = matched.id;
+      }
+
+      selectEl.classList.remove('hidden');
+    });
+  }
+
+  /* =========================================================
      イベントバインド
   ========================================================== */
   function bindEvents() {
@@ -1604,6 +1755,60 @@
     el['btn-cancel-invite'].addEventListener('click', () => {
       el['invite-card'].classList.add('hidden');
       el['normal-lobby-card'].classList.remove('hidden');
+    });
+
+    // 現場・社員マスタ選択連動
+    el['btn-reload-masters'].addEventListener('click', () => loadMasterOptions(true));
+
+    el['select-site-name'].addEventListener('change', (ev) => {
+      const val = ev.target.value;
+      if (!val) return;
+      if (val === '__MANUAL__') {
+        state.selectedSitePageId = '';
+        el['input-site-name'].focus();
+        return;
+      }
+      const opt = ev.target.selectedOptions[0];
+      el['input-site-name'].value = (opt && opt.dataset.siteName) ? opt.dataset.siteName : '';
+      state.selectedSitePageId = val;
+    });
+
+    el['input-site-name'].addEventListener('input', () => {
+      state.selectedSitePageId = '';
+    });
+
+    el['select-user-name'].addEventListener('change', (ev) => {
+      const val = ev.target.value;
+      if (!val) return;
+      if (val === '__MANUAL__') {
+        state.selectedEmployeePageId = '';
+        el['input-user-name'].focus();
+        return;
+      }
+      const opt = ev.target.selectedOptions[0];
+      el['input-user-name'].value = (opt && opt.dataset.empName) ? opt.dataset.empName : '';
+      state.selectedEmployeePageId = val;
+    });
+
+    el['input-user-name'].addEventListener('input', () => {
+      state.selectedEmployeePageId = '';
+    });
+
+    el['invite-select-user-name'].addEventListener('change', (ev) => {
+      const val = ev.target.value;
+      if (!val) return;
+      if (val === '__MANUAL__') {
+        state.selectedEmployeePageId = '';
+        el['invite-user-name'].focus();
+        return;
+      }
+      const opt = ev.target.selectedOptions[0];
+      el['invite-user-name'].value = (opt && opt.dataset.empName) ? opt.dataset.empName : '';
+      state.selectedEmployeePageId = val;
+    });
+
+    el['invite-user-name'].addEventListener('input', () => {
+      state.selectedEmployeePageId = '';
     });
 
     // ルーム作成（現場側）
@@ -1738,5 +1943,6 @@
     updateSettingsBadge();
     applyUrlParameters();
     bindEvents();
+    loadMasterOptions(false);
   });
 })();

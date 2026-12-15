@@ -130,6 +130,9 @@ function doPost(e) {
       case 'test_connection':
         return createJsonResponse_(handleTestConnection_(config));
 
+      case 'get_master_options':
+        return createJsonResponse_(handleGetMasterOptions_(config));
+
       case 'save_snapshot':
         return createJsonResponse_(handleSaveSnapshot_(config, payload));
 
@@ -242,6 +245,8 @@ function handleSaveSnapshot_(config, payload) {
   const category = sanitizeText_(payload.category || '現場確認', 30);
   const comment = sanitizeText_(payload.comment || '', 1000);
   const hasPointer = Boolean(payload.hasPointer);
+  const sitePageId = sanitizeText_(payload.sitePageId || '', 64);
+  const employeePageId = sanitizeText_(payload.employeePageId || '', 64);
 
   // 1. Base64デコード & Google Drive保存
   const mimeMatch = rawImage.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
@@ -278,8 +283,10 @@ function handleSaveSnapshot_(config, payload) {
         timestampStr: timestampStr,
         roomId: roomId,
         siteName: siteName,
+        sitePageId: sitePageId,
         authorName: authorName,
         authorRole: authorRole,
+        employeePageId: employeePageId,
         category: category,
         comment: comment,
         hasPointer: hasPointer,
@@ -350,6 +357,7 @@ function handleSummarizeMeeting_(config, payload) {
   const now = new Date();
   const timestampStr = Utilities.formatDate(now, 'Asia/Tokyo', 'yyyy/MM/dd HH:mm:ss');
   const siteName = sanitizeText_(payload.siteName || '未指定現場', 80);
+  const sitePageId = sanitizeText_(payload.sitePageId || '', 64);
   const roomId = sanitizeText_(payload.roomId || 'unknown', 60);
   const participants = sanitizeText_(payload.participants || '山田太郎', 200);
 
@@ -400,6 +408,7 @@ function handleSummarizeMeeting_(config, payload) {
         timestampStr: timestampStr,
         roomId: roomId,
         siteName: siteName,
+        sitePageId: sitePageId,
         participants: participants,
         summary: summary,
         transcript: transcript,
@@ -574,6 +583,131 @@ function fetchNotionDatabase_(config, databaseId) {
 }
 
 /**
+ * 現場_DB・社員_DBからフロントエンド用選択肢を取得
+ */
+function handleGetMasterOptions_(config) {
+  const sites = [];
+  const employees = [];
+  const warnings = [];
+
+  if (config.notionToken && config.siteDatabaseId) {
+    try {
+      const pages = queryAllNotionDatabase_(config, config.siteDatabaseId, null, 200);
+      pages.forEach(function (page) {
+        const props = page.properties || {};
+        const name = extractNotionPlainText_(props['工事名']);
+        if (!name) return;
+        const hidden = Boolean(props['ポータル非表示'] && props['ポータル非表示'].checkbox);
+        const statusName = props['ステータス'] && props['ステータス'].status ? props['ステータス'].status.name : '';
+        if (hidden || statusName === '完了' || statusName === '休止中') {
+          return;
+        }
+        const shortName = extractNotionPlainText_(props['略称']);
+        const code = extractNotionPlainText_(props['工事番号']);
+        const isMain = Boolean(props['メイン現場'] && props['メイン現場'].checkbox);
+        sites.push({
+          id: page.id,
+          name: name,
+          shortName: shortName,
+          code: code,
+          status: statusName,
+          isMain: isMain,
+        });
+      });
+      sites.sort(function (a, b) {
+        if (a.isMain !== b.isMain) return a.isMain ? -1 : 1;
+        return a.name.localeCompare(b.name, 'ja');
+      });
+    } catch (err) {
+      warnings.push('現場_DB取得エラー: ' + err.message);
+    }
+  }
+
+  if (config.notionToken && config.employeeDatabaseId) {
+    try {
+      const pages = queryAllNotionDatabase_(config, config.employeeDatabaseId, null, 200);
+      pages.forEach(function (page) {
+        const props = page.properties || {};
+        const name = extractNotionPlainText_(props['氏名']);
+        if (!name) return;
+        const role = extractNotionPlainText_(props['役職']);
+        employees.push({
+          id: page.id,
+          name: name,
+          role: role,
+        });
+      });
+      employees.sort(function (a, b) {
+        return a.name.localeCompare(b.name, 'ja');
+      });
+    } catch (err) {
+      warnings.push('社員_DB取得エラー: ' + err.message);
+    }
+  }
+
+  return {
+    ok: true,
+    sites: sites,
+    employees: employees,
+    warnings: warnings,
+  };
+}
+
+/**
+ * Notion DB全件クエリ（ページネーション対応）
+ */
+function queryAllNotionDatabase_(config, databaseId, filterObj, maxItems) {
+  const url = 'https://api.notion.com/v1/databases/' + encodeURIComponent(databaseId) + '/query';
+  const all = [];
+  let startCursor = null;
+  const limit = maxItems || 200;
+
+  while (all.length < limit) {
+    const payload = { page_size: 100 };
+    if (filterObj) payload.filter = filterObj;
+    if (startCursor) payload.start_cursor = startCursor;
+
+    const res = UrlFetchApp.fetch(url, {
+      method: 'post',
+      contentType: 'application/json',
+      headers: {
+        Authorization: 'Bearer ' + config.notionToken,
+        'Notion-Version': NOTION_API_VERSION,
+      },
+      payload: JSON.stringify(payload),
+      muteHttpExceptions: true,
+    });
+    const code = res.getResponseCode();
+    const text = res.getContentText();
+    if (code < 200 || code >= 300) {
+      throw new Error('Query HTTP ' + code + ': ' + text.slice(0, 250));
+    }
+    const json = JSON.parse(text);
+    const results = json.results || [];
+    for (let i = 0; i < results.length; i++) {
+      all.push(results[i]);
+    }
+    if (!json.has_more || !json.next_cursor) break;
+    startCursor = json.next_cursor;
+  }
+  return all;
+}
+
+/**
+ * Notionプロパティからプレーンテキスト抽出
+ */
+function extractNotionPlainText_(prop) {
+  if (!prop) return '';
+  if (prop.type === 'title' && Array.isArray(prop.title)) {
+    return prop.title.map(function (t) { return t.plain_text || ''; }).join('').trim();
+  }
+  if (prop.type === 'rich_text' && Array.isArray(prop.rich_text)) {
+    return prop.rich_text.map(function (t) { return t.plain_text || ''; }).join('').trim();
+  }
+  return '';
+}
+
+/**
  * Notion DBクエリ共通ヘルパー
  */
 function queryNotionDatabase_(config, databaseId, filterObj, pageSize) {
@@ -742,8 +876,10 @@ function buildAdaptiveNotionProperties_(dbMeta, titleValue, fields) {
  */
 function createNotionSnapshotPage_(config, data) {
   const dbMeta = fetchNotionDatabase_(config, config.notionDatabaseId);
-  const sitePageId = findNotionSitePageId_(config, data.siteName);
-  const employeePageIds = findNotionEmployeePageIds_(config, data.authorName);
+  const sitePageId = data.sitePageId || findNotionSitePageId_(config, data.siteName);
+  const employeePageIds = data.employeePageId
+    ? [data.employeePageId]
+    : findNotionEmployeePageIds_(config, data.authorName);
   const titleText = '[' + data.category + '] ' + data.siteName + ' (' + data.timestampStr + ')';
   const properties = buildAdaptiveNotionProperties_(dbMeta, titleText, {
     siteName: data.siteName,
@@ -823,7 +959,7 @@ function createNotionSnapshotPage_(config, data) {
  */
 function createNotionMinutesPage_(config, data) {
   const dbMeta = fetchNotionDatabase_(config, config.notionDatabaseId);
-  const sitePageId = findNotionSitePageId_(config, data.siteName);
+  const sitePageId = data.sitePageId || findNotionSitePageId_(config, data.siteName);
   const employeePageIds = findNotionEmployeePageIds_(config, data.participants);
   const titleText = '[AI議事録] ' + data.siteName + ' (' + data.timestampStr + ')';
   const properties = buildAdaptiveNotionProperties_(dbMeta, titleText, {
