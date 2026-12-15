@@ -20,6 +20,8 @@ const NOTION_API_BASE = 'https://api.notion.com/v1';
 const NOTION_API_VERSION = '2025-09-03';
 const SHEET_NAME_SNAPSHOTS = '臨場記録';
 const SHEET_NAME_MINUTES = 'AI議事録';
+const ACTIVE_ROOMS_CACHE_KEY = 'ACTIVE_RINJO_ROOMS_V1';
+const ROOM_TTL_MS = 30 * 60 * 1000; // 30分無通信で一覧から自動期限切れ
 
 /**
  * Google Drive / スプレッドシートのURLまたはIDからID部分を抽出
@@ -69,6 +71,7 @@ function getConfig_() {
     ),
     geminiApiKey: (props.getProperty('GEMINI_API_KEY') || '').trim(),
     geminiModel: (props.getProperty('GEMINI_MODEL') || '').trim(),
+    frontendBaseUrl: (props.getProperty('FRONTEND_BASE_URL') || '').trim(),
   };
 }
 
@@ -82,21 +85,87 @@ function createJsonResponse_(obj) {
 }
 
 /**
- * アクセストークン検証
+ * 定数時間風の文字列比較
  */
-function verifyAccessToken_(config, providedToken) {
-  if (!config.apiAccessToken) {
-    return true;
-  }
-  const input = String(providedToken || '').trim();
-  if (!input || input.length !== config.apiAccessToken.length) {
-    return false;
-  }
+function safeEqual_(a, b) {
+  const s1 = String(a || '');
+  const s2 = String(b || '');
+  if (!s1 || s1.length !== s2.length) return false;
   let diff = 0;
-  for (let i = 0; i < input.length; i++) {
-    diff |= input.charCodeAt(i) ^ config.apiAccessToken.charCodeAt(i);
+  for (let i = 0; i < s1.length; i++) {
+    diff |= s1.charCodeAt(i) ^ s2.charCodeAt(i);
   }
   return diff === 0;
+}
+
+/**
+ * アクセストークンまたは個人専用キーによるリクエスト認証
+ */
+function verifyRequestAuth_(config, payload) {
+  // 1. API_ACCESS_TOKEN 未設定時はオープン
+  if (!config.apiAccessToken) {
+    return { ok: true, mode: 'open', employee: null };
+  }
+
+  // 2. 共通APIパスコード一致
+  const providedToken = String(payload.token || '').trim();
+  if (providedToken && safeEqual_(providedToken, config.apiAccessToken)) {
+    return { ok: true, mode: 'token', employee: null };
+  }
+
+  // 3. 個人専用URL（empId + empKey）での認証
+  const empId = extractNotionId_(payload.empId || '');
+  const empKey = String(payload.empKey || '').trim();
+  if (empId && empKey && config.notionToken && config.employeeDataSourceId) {
+    const profile = getVerifiedEmployeeProfile_(config, empId, empKey);
+    if (profile) {
+      return { ok: true, mode: 'personal', employee: profile };
+    }
+  }
+
+  return { ok: false, mode: 'denied', employee: null };
+}
+
+/**
+ * 個人専用キー検証＆社員プロフィール取得（CacheService 5分キャッシュ）
+ */
+function getVerifiedEmployeeProfile_(config, empId, empKey) {
+  const cache = CacheService.getScriptCache();
+  const cacheKey = 'RINJO_EMP_AUTH_' + empId;
+  let cached = null;
+  try {
+    const raw = cache.get(cacheKey);
+    if (raw) cached = JSON.parse(raw);
+  } catch (_) {}
+
+  if (!cached) {
+    try {
+      const page = notionRequest_(config, '/pages/' + encodeURIComponent(empId), 'get');
+      const props = page.properties || {};
+      const enabled = Boolean(props['遠隔臨場アプリ有効'] && props['遠隔臨場アプリ有効'].checkbox);
+      const storedKey = extractNotionPlainText_(props['遠隔臨場アクセスキー']);
+      const name = extractNotionPlainText_(props['氏名']);
+      const role = extractNotionPlainText_(props['役職']);
+      const siteIds = (props['担当現場'] && Array.isArray(props['担当現場'].relation))
+        ? props['担当現場'].relation.map(function (r) { return r.id; })
+        : [];
+      cached = { enabled: enabled, storedKey: storedKey, name: name, role: role, siteIds: siteIds };
+      cache.put(cacheKey, JSON.stringify(cached), 300);
+    } catch (err) {
+      console.warn('個人認証ページ取得エラー:', err.message);
+      return null;
+    }
+  }
+
+  if (!cached || !cached.enabled || !cached.storedKey) return null;
+  if (!safeEqual_(empKey, cached.storedKey)) return null;
+
+  return {
+    id: empId,
+    name: cached.name,
+    role: cached.role,
+    siteIds: cached.siteIds || [],
+  };
 }
 
 /**
@@ -151,11 +220,12 @@ function doPost(e) {
     }
 
     const config = getConfig_();
-    if (!verifyAccessToken_(config, payload.token)) {
+    const auth = verifyRequestAuth_(config, payload);
+    if (!auth.ok) {
       return createJsonResponse_({
         ok: false,
         code: 'UNAUTHORIZED',
-        error: 'パスコード（APIアクセストークン）が一致しません。設定画面を確認してください。',
+        error: '認証に失敗しました。パスコードまたは個人専用URLを確認してください。',
       });
     }
 
@@ -164,8 +234,23 @@ function doPost(e) {
       case 'test_connection':
         return createJsonResponse_(handleTestConnection_(config));
 
+      case 'get_personal_context':
+        return createJsonResponse_(handleGetPersonalContext_(config, payload, auth));
+
       case 'get_master_options':
         return createJsonResponse_(handleGetMasterOptions_(config));
+
+      case 'register_room':
+        return createJsonResponse_(handleRegisterRoom_(payload));
+
+      case 'update_room_status':
+        return createJsonResponse_(handleUpdateRoomStatus_(payload));
+
+      case 'unregister_room':
+        return createJsonResponse_(handleUnregisterRoom_(payload));
+
+      case 'list_rooms':
+        return createJsonResponse_(handleListRooms_());
 
       case 'save_snapshot':
         return createJsonResponse_(handleSaveSnapshot_(config, payload));
@@ -1153,6 +1238,179 @@ function sanitizeFileName_(str) {
     .replace(/^_|_$/g, '')
     .slice(0, 50);
   return cleaned || '未分類';
+}
+
+/**
+ * 個人専用URLコンテキスト取得
+ */
+function handleGetPersonalContext_(config, payload, auth) {
+  if (auth && auth.employee) {
+    return {
+      ok: true,
+      employee: auth.employee,
+    };
+  }
+  const empId = extractNotionId_(payload.empId || '');
+  const empKey = String(payload.empKey || '').trim();
+  if (empId && empKey && config.notionToken && config.employeeDataSourceId) {
+    const profile = getVerifiedEmployeeProfile_(config, empId, empKey);
+    if (profile) {
+      return { ok: true, employee: profile };
+    }
+  }
+  return { ok: true, employee: null };
+}
+
+/**
+ * 待機中ルーム一覧ヘルパー（CacheService + LockService）
+ */
+function loadActiveRooms_() {
+  const cache = CacheService.getScriptCache();
+  try {
+    const raw = cache.get(ACTIVE_ROOMS_CACHE_KEY);
+    if (!raw) return [];
+    const list = JSON.parse(raw);
+    const now = Date.now();
+    return Array.isArray(list)
+      ? list.filter(function (r) { return r && r.roomId && (now - Number(r.updatedAt || 0) < ROOM_TTL_MS); })
+      : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveActiveRooms_(list) {
+  const cache = CacheService.getScriptCache();
+  cache.put(ACTIVE_ROOMS_CACHE_KEY, JSON.stringify(list), 3600);
+}
+
+function handleRegisterRoom_(payload) {
+  const roomId = sanitizeText_(payload.roomId || '', 60);
+  if (!roomId) throw new Error('roomId が空です。');
+
+  const now = Date.now();
+  const timeStr = Utilities.formatDate(new Date(now), 'Asia/Tokyo', 'HH:mm');
+  const record = {
+    roomId: roomId,
+    siteName: sanitizeText_(payload.siteName || '未指定現場', 80),
+    sitePageId: sanitizeText_(payload.sitePageId || '', 64),
+    hostName: sanitizeText_(payload.hostName || '山田太郎', 40),
+    status: payload.status === 'connected' ? 'connected' : 'waiting',
+    startedTimeStr: timeStr,
+    updatedAt: now,
+  };
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const list = loadActiveRooms_().filter(function (r) { return r.roomId !== roomId; });
+    list.unshift(record);
+    saveActiveRooms_(list.slice(0, 30));
+  } finally {
+    lock.releaseLock();
+  }
+
+  return { ok: true, room: record };
+}
+
+function handleUpdateRoomStatus_(payload) {
+  const roomId = sanitizeText_(payload.roomId || '', 60);
+  if (!roomId) return { ok: true };
+
+  const status = payload.status === 'connected' ? 'connected' : 'waiting';
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const now = Date.now();
+    const list = loadActiveRooms_().map(function (r) {
+      if (r.roomId === roomId) {
+        r.status = status;
+        r.updatedAt = now;
+      }
+      return r;
+    });
+    saveActiveRooms_(list);
+  } finally {
+    lock.releaseLock();
+  }
+  return { ok: true };
+}
+
+function handleUnregisterRoom_(payload) {
+  const roomId = sanitizeText_(payload.roomId || '', 60);
+  if (!roomId) return { ok: true };
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const list = loadActiveRooms_().filter(function (r) { return r.roomId !== roomId; });
+    saveActiveRooms_(list);
+  } finally {
+    lock.releaseLock();
+  }
+  return { ok: true };
+}
+
+function handleListRooms_() {
+  const list = loadActiveRooms_();
+  return {
+    ok: true,
+    rooms: list,
+  };
+}
+
+/**
+ * 個人専用URL一括発行（GASエディタから手動実行）
+ * 社員_DBで「遠隔臨場アプリ有効」がONの社員に個人専用URLとアクセスキーを発行します。
+ */
+function syncRinjoAccessMap() {
+  const config = getConfig_();
+  if (!config.notionToken || !config.employeeDataSourceId) {
+    throw new Error('NOTION_TOKEN と EMPLOYEE_DATA_SOURCE_ID を設定してください。');
+  }
+  if (!config.frontendBaseUrl) {
+    throw new Error('FRONTEND_BASE_URL（フロントエンド公開URL）をスクリプトプロパティに設定してください。');
+  }
+
+  const gasExecUrl = ScriptApp.getService().getUrl() || '';
+  const baseUrl = config.frontendBaseUrl.replace(/\/+$/, '') + '/';
+  const resolvedEmp = resolveDataSourceId_(config, config.employeeDataSourceId);
+  const pages = queryAllNotionDataSource_(config, resolvedEmp.dataSourceId, null, 200);
+  const nowIso = new Date().toISOString();
+
+  let updatedCount = 0;
+  pages.forEach(function (page) {
+    const props = page.properties || {};
+    const enabled = Boolean(props['遠隔臨場アプリ有効'] && props['遠隔臨場アプリ有効'].checkbox);
+    if (!enabled) return;
+
+    const empName = extractNotionPlainText_(props['氏名']) || '(名称未設定)';
+    let key = extractNotionPlainText_(props['遠隔臨場アクセスキー']);
+    if (!key) {
+      key = Utilities.getUuid().replace(/-/g, '').slice(0, 24);
+    }
+
+    const personalUrl = baseUrl
+      + '?emp=' + encodeURIComponent(page.id)
+      + '&key=' + encodeURIComponent(key)
+      + (gasExecUrl ? '&gas=' + encodeURIComponent(gasExecUrl) : '');
+
+    const updateProps = {
+      '遠隔臨場アクセスキー': { rich_text: [{ text: { content: key } }] },
+      '遠隔臨場アプリURL': { url: personalUrl },
+      '遠隔臨場発行日': { date: { start: nowIso } },
+    };
+
+    notionRequest_(config, '/pages/' + encodeURIComponent(page.id), 'patch', {
+      properties: updateProps,
+    });
+    CacheService.getScriptCache().remove('RINJO_EMP_AUTH_' + page.id);
+    updatedCount++;
+    console.log('発行完了: ' + empName);
+  });
+
+  console.log('=== 遠隔臨場 個人専用URL発行完了: ' + updatedCount + '名 ===');
+  return { ok: true, count: updatedCount };
 }
 
 /**

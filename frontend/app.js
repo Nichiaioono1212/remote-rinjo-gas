@@ -14,6 +14,8 @@
   const DEFAULT_SETTINGS = {
     gasUrl: '',
     apiToken: '',
+    empId: '',
+    empKey: '',
     includeGasInInvite: false,
     turnUrl: '',
     turnUser: '',
@@ -76,6 +78,9 @@
     masterEmployees: [],
     selectedSitePageId: '',
     selectedEmployeePageId: '',
+    personalSiteIds: [],
+    waitingRoomsTimerId: null,
+    activeRooms: [],
   };
 
   // DOM 参照
@@ -86,8 +91,14 @@
       'toast-container',
       'lobby-view',
       'call-view',
+      'personal-user-badge',
+      'personal-user-name',
       'btn-open-settings-lobby',
       'settings-badge-lobby',
+      'waiting-rooms-card',
+      'btn-refresh-rooms',
+      'waiting-rooms-list',
+      'waiting-rooms-empty',
       'invite-card',
       'invite-site-label',
       'invite-room-label',
@@ -238,9 +249,20 @@
     const roomParam = (params.get('room') || '').trim();
     const siteParam = (params.get('site') || '').trim();
     const gasParam = (params.get('gas') || '').trim();
+    const empParam = (params.get('emp') || '').trim();
+    const keyParam = (params.get('key') || '').trim();
 
-    if (gasParam && !state.settings.gasUrl && /^https:\/\/script\.google\.com\//.test(gasParam)) {
+    let updated = false;
+    if (gasParam && /^https:\/\/script\.google\.com\//.test(gasParam)) {
       state.settings.gasUrl = gasParam;
+      updated = true;
+    }
+    if (empParam && keyParam) {
+      state.settings.empId = empParam;
+      state.settings.empKey = keyParam;
+      updated = true;
+    }
+    if (updated) {
       saveSettingsToStorage();
     }
 
@@ -800,6 +822,7 @@
     }
 
     // 画面遷移
+    stopWaitingRoomsPolling();
     el['lobby-view'].classList.add('hidden');
     el['call-view'].classList.remove('hidden');
     el['call-view'].classList.remove('is-fullscreen-ui');
@@ -833,7 +856,17 @@
       console.log('Peer open:', id);
       if (role === 'host') {
         setConnectionStatus('waiting', '相手待機中');
-        showToast('ルームを作成しました。招待URLを相手へ送ってください。');
+        showToast('ルームを作成しました。待機中リストにも表示されます。');
+        if (state.settings.gasUrl) {
+          postToGas({
+            action: 'register_room',
+            roomId: state.roomId,
+            siteName: state.siteName,
+            sitePageId: state.selectedSitePageId,
+            hostName: state.userName,
+            status: 'waiting',
+          }).catch((e) => console.warn('ルーム登録スキップ:', e.message));
+        }
       } else {
         setConnectionStatus('waiting', '現場へ発信中...');
         connectToHost(state.roomId);
@@ -897,6 +930,13 @@
       setConnectionStatus('connected', '通話中');
       bindStreamsToVideos();
       showToast('ビデオ通話が接続されました');
+      if (state.role === 'host' && state.settings.gasUrl && state.roomId) {
+        postToGas({
+          action: 'update_room_status',
+          roomId: state.roomId,
+          status: 'connected',
+        }).catch(() => {});
+      }
     });
 
     call.on('close', () => {
@@ -1063,9 +1103,15 @@
     if (!window.confirm('通話を終了して最初の画面に戻りますか？')) {
       return;
     }
+    const prevRoomId = state.roomId;
+    const prevRole = state.role;
     cleanupSession();
+    if (prevRole === 'host' && prevRoomId && state.settings.gasUrl) {
+      postToGas({ action: 'unregister_room', roomId: prevRoomId }).catch(() => {});
+    }
     el['call-view'].classList.add('hidden');
     el['lobby-view'].classList.remove('hidden');
+    startWaitingRoomsPolling();
     showToast('通話を終了しました');
   }
 
@@ -2074,6 +2120,8 @@
     const body = JSON.stringify({
       ...payload,
       token: apiToken,
+      empId: state.settings.empId || '',
+      empKey: state.settings.empKey || '',
     });
 
     const response = await fetch(gasUrl, {
@@ -2135,6 +2183,7 @@
       canRelaySave: Boolean(state.settings.gasUrl),
     });
     loadMasterOptions(false);
+    startWaitingRoomsPolling();
   }
 
   function resetSettings() {
@@ -2251,10 +2300,20 @@
     defaultOpt.textContent = '-- 現場を選択（現場_DB：' + state.masterSites.length + '件） --';
     select.appendChild(defaultOpt);
 
-    state.masterSites.forEach((site) => {
+    // 担当現場を先頭優先に並び替え
+    const personalSet = new Set(state.personalSiteIds || []);
+    const sortedSites = [...state.masterSites].sort((a, b) => {
+      const aMine = personalSet.has(a.id);
+      const bMine = personalSet.has(b.id);
+      if (aMine !== bMine) return aMine ? -1 : 1;
+      if (a.isMain !== b.isMain) return a.isMain ? -1 : 1;
+      return a.name.localeCompare(b.name, 'ja');
+    });
+
+    sortedSites.forEach((site) => {
       const opt = document.createElement('option');
       opt.value = site.id;
-      const prefix = site.isMain ? '★ ' : '';
+      const prefix = personalSet.has(site.id) ? '★担当 ' : (site.isMain ? '★ ' : '');
       const suffix = site.shortName && site.shortName !== site.name ? '（' + site.shortName + '）' : '';
       opt.textContent = prefix + site.name + suffix;
       opt.dataset.siteName = site.name;
@@ -2320,6 +2379,135 @@
   }
 
   /* =========================================================
+     個人専用URL認証 ＆ 待機中ルーム一覧（URL送信不要合流）
+  ========================================================== */
+  async function loadPersonalContext() {
+    if (!state.settings.gasUrl || !state.settings.empId || !state.settings.empKey) {
+      el['personal-user-badge'].classList.add('hidden');
+      return;
+    }
+    try {
+      const res = await postToGas({ action: 'get_personal_context' });
+      if (res.employee && res.employee.name) {
+        const emp = res.employee;
+        el['personal-user-name'].textContent = emp.name;
+        el['personal-user-badge'].classList.remove('hidden');
+        el['input-user-name'].value = emp.name;
+        el['invite-user-name'].value = emp.name;
+        state.selectedEmployeePageId = emp.id;
+        state.personalSiteIds = Array.isArray(emp.siteIds) ? emp.siteIds : [];
+        if (state.masterSites.length > 0) renderSiteMasterSelect();
+        if (state.masterEmployees.length > 0) renderEmployeeMasterSelects();
+      } else {
+        el['personal-user-badge'].classList.add('hidden');
+      }
+    } catch (err) {
+      console.warn('個人専用URL認証確認エラー:', err.message);
+      el['personal-user-badge'].classList.add('hidden');
+    }
+  }
+
+  async function loadWaitingRooms(showFeedback = false) {
+    const card = el['waiting-rooms-card'];
+    if (!state.settings.gasUrl) {
+      card.classList.add('hidden');
+      return;
+    }
+    card.classList.remove('hidden');
+
+    try {
+      const res = await postToGas({ action: 'list_rooms' });
+      state.activeRooms = Array.isArray(res.rooms) ? res.rooms : [];
+      renderWaitingRooms();
+      if (showFeedback) showToast('待機中ルームを更新しました');
+    } catch (err) {
+      console.warn('待機中ルーム取得エラー:', err.message);
+      if (showFeedback) showToast('ルーム一覧の取得に失敗しました: ' + err.message, 'warn');
+    }
+  }
+
+  function renderWaitingRooms() {
+    const listEl = el['waiting-rooms-list'];
+    const emptyEl = el['waiting-rooms-empty'];
+    listEl.innerHTML = '';
+
+    if (state.activeRooms.length === 0) {
+      emptyEl.classList.remove('hidden');
+      return;
+    }
+    emptyEl.classList.add('hidden');
+
+    state.activeRooms.forEach((room) => {
+      const item = document.createElement('div');
+      item.className = 'waiting-room-item';
+
+      const info = document.createElement('div');
+      info.className = 'waiting-room-info';
+
+      const head = document.createElement('div');
+      head.className = 'waiting-room-head';
+
+      const pill = document.createElement('span');
+      const isWaiting = room.status !== 'connected';
+      pill.className = 'room-status-pill ' + (isWaiting ? 'is-waiting' : 'is-connected');
+      pill.textContent = isWaiting ? '● 待機中' : '● 通話中';
+
+      const siteSpan = document.createElement('span');
+      siteSpan.className = 'waiting-room-site';
+      siteSpan.textContent = room.siteName || '未指定現場';
+
+      head.appendChild(pill);
+      head.appendChild(siteSpan);
+
+      const meta = document.createElement('div');
+      meta.className = 'waiting-room-meta';
+      meta.textContent =
+        '現場担当：' + (room.hostName || '山田太郎')
+        + (room.startedTimeStr ? ' ／ 開始：' + room.startedTimeStr : '')
+        + ' ／ ルーム：' + room.roomId;
+
+      info.appendChild(head);
+      info.appendChild(meta);
+
+      const joinBtn = document.createElement('button');
+      joinBtn.type = 'button';
+      joinBtn.className = 'btn btn-primary btn-lg';
+      joinBtn.innerHTML = '<span>📹</span><span>今すぐ参加する</span>';
+      joinBtn.addEventListener('click', () => {
+        const userName = el['input-user-name'].value.trim()
+          || el['personal-user-name'].textContent.trim()
+          || '山田太郎';
+        if (room.sitePageId) {
+          state.selectedSitePageId = room.sitePageId;
+        }
+        startSession('guest', room.roomId, room.siteName || '未指定現場', userName);
+      });
+
+      item.appendChild(info);
+      item.appendChild(joinBtn);
+      listEl.appendChild(item);
+    });
+  }
+
+  function startWaitingRoomsPolling() {
+    stopWaitingRoomsPolling();
+    if (!state.settings.gasUrl) return;
+    loadWaitingRooms(false);
+    state.waitingRoomsTimerId = setInterval(() => {
+      if (!el['lobby-view'].classList.contains('hidden')) {
+        loadWaitingRooms(false);
+      }
+    }, 10000);
+  }
+
+  function stopWaitingRoomsPolling() {
+    if (state.waitingRoomsTimerId) {
+      clearInterval(state.waitingRoomsTimerId);
+      state.waitingRoomsTimerId = null;
+    }
+  }
+
+  /* =========================================================
      イベントバインド
   ========================================================== */
   function bindEvents() {
@@ -2340,6 +2528,9 @@
       el['invite-card'].classList.add('hidden');
       el['normal-lobby-card'].classList.remove('hidden');
     });
+
+    // 待機中ルーム一覧更新
+    el['btn-refresh-rooms'].addEventListener('click', () => loadWaitingRooms(true));
 
     // 現場・社員マスタ選択連動
     el['btn-reload-masters'].addEventListener('click', () => loadMasterOptions(true));
@@ -2544,8 +2735,20 @@
       });
     });
 
-    // ページ離脱時にメディア解放
+    // ページ離脱時にメディア解放＆待機ルーム登録解除
     window.addEventListener('beforeunload', () => {
+      if (state.role === 'host' && state.roomId && state.settings.gasUrl && navigator.sendBeacon) {
+        try {
+          const blob = new Blob([JSON.stringify({
+            action: 'unregister_room',
+            roomId: state.roomId,
+            token: state.settings.apiToken || '',
+            empId: state.settings.empId || '',
+            empKey: state.settings.empKey || '',
+          })], { type: 'text/plain;charset=utf-8' });
+          navigator.sendBeacon(state.settings.gasUrl, blob);
+        } catch (_) {}
+      }
       cleanupSession();
     });
   }
@@ -2568,6 +2771,9 @@
     updateSettingsBadge();
     applyUrlParameters();
     bindEvents();
-    loadMasterOptions(false);
+    loadPersonalContext().then(() => {
+      loadMasterOptions(false);
+      startWaitingRoomsPolling();
+    });
   });
 })();

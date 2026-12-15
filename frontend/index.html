@@ -29,11 +29,18 @@
           <p class="brand-sub">ビデオ通話・リモート指差し・証拠写真自動保存</p>
         </div>
       </div>
-      <button type="button" id="btn-open-settings-lobby" class="btn btn-outline btn-settings">
-        <span>⚙️</span>
-        <span>保存先設定</span>
-        <span id="settings-badge-lobby" class="badge-dot hidden" title="GAS保存先が未設定です"></span>
-      </button>
+      <div class="lobby-header-right">
+        <span id="personal-user-badge" class="personal-badge hidden">
+          <span>👤</span>
+          <span id="personal-user-name">社員</span>
+          <small>（設定済み）</small>
+        </span>
+        <button type="button" id="btn-open-settings-lobby" class="btn btn-outline btn-settings">
+          <span>⚙️</span>
+          <span>保存先設定</span>
+          <span id="settings-badge-lobby" class="badge-dot hidden" title="GAS保存先が未設定です"></span>
+        </button>
+      </div>
     </header>
 
     <section class="lobby-content">
@@ -68,6 +75,24 @@
         <button type="button" id="btn-cancel-invite" class="btn btn-text btn-block">
           別のルームを作成する・番号を入力し直す
         </button>
+      </div>
+
+      <!-- 📡 待機中の現場ルーム一覧（メール・URL送信不要のワンタップ合流） -->
+      <div id="waiting-rooms-card" class="card waiting-rooms-card hidden">
+        <div class="card-head-row">
+          <div class="waiting-rooms-title-wrap">
+            <span class="live-dot" aria-hidden="true"></span>
+            <h2 class="card-title">今待機中の現場ルーム（ワンタップで参加）</h2>
+          </div>
+          <button type="button" id="btn-refresh-rooms" class="btn btn-sm btn-secondary">
+            <span>🔄</span>
+            <span>更新</span>
+          </button>
+        </div>
+        <div id="waiting-rooms-list" class="waiting-rooms-list"></div>
+        <div id="waiting-rooms-empty" class="waiting-rooms-empty">
+          現在待機中の現場ルームはありません。<br>現場側が「ルームを作成する」を押すと、ここに自動で表示されます（10秒ごとに自動更新）。
+        </div>
       </div>
 
       <!-- 通常入室カード -->
