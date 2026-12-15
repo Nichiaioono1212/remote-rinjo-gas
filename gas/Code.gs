@@ -1562,5 +1562,6 @@ function runDiagnostic() {
   console.log('Spreadsheet: ' + (result.checks.spreadsheet.ok ? '[OK] ' : '[--] ') + result.checks.spreadsheet.message);
   console.log('Notion     : ' + (result.checks.notion.ok ? '[OK] ' : '[--] ') + result.checks.notion.message);
   console.log('Gemini AI  : ' + (result.checks.gemini.ok ? '[OK] ' : '[--] ') + result.checks.gemini.message);
+  console.log('Mail Quota : 残り ' + MailApp.getRemainingDailyQuota() + ' 通/日');
   return result;
 }
