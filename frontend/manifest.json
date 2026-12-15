@@ -1,0 +1,11 @@
+{
+  "name": "遠隔臨場アシスト - 建設現場リモート確認・証跡保存",
+  "short_name": "遠隔臨場",
+  "description": "建設現場向け 遠隔臨場ビデオ通話・リモート指差し・証拠写真自動保存Webアプリ",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "orientation": "any",
+  "lang": "ja"
+}

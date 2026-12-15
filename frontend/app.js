@@ -1,0 +1,1742 @@
+/**
+ * 建設現場向け「遠隔臨場・リモート指差し・証跡自動保存」Webアプリ
+ * フロントエンド メインスクリプト (WebRTC / PeerJS + Canvas指差し + GAS連携)
+ */
+(() => {
+  'use strict';
+
+  const STORAGE_KEY = 'remote_rinjo_settings_v1';
+  const POINTER_DURATION_MS = 4200;
+  const LAST_POINTER_KEEP_MS = 12000;
+  const MAX_CAPTURE_EDGE = 1920;
+
+  const DEFAULT_SETTINGS = {
+    gasUrl: '',
+    apiToken: '',
+    includeGasInInvite: false,
+    turnUrl: '',
+    turnUser: '',
+    turnPass: '',
+    peerHost: '',
+    peerPort: '',
+    lastUserName: '',
+    lastSiteName: '',
+  };
+
+  const state = {
+    settings: { ...DEFAULT_SETTINGS },
+    role: 'host', // 'host' (現場側) | 'guest' (事務所・監督員側)
+    roomId: '',
+    siteName: '',
+    userName: '山田太郎',
+    peerName: '',
+    peer: null,
+    mediaCall: null,
+    dataConn: null,
+    localStream: null,
+    remoteStream: null,
+    facingMode: 'environment',
+    videoDeviceIds: [],
+    currentVideoDeviceIndex: 0,
+    isMicMuted: false,
+    isSpeakerMuted: false,
+    audioOutputDevices: [],
+    currentAudioOutputIndex: 0,
+    mainSource: 'local', // 'local' | 'remote'
+    isPointerMode: true,
+    pointers: [],
+    lastPointer: null,
+    pointerAnimId: null,
+    audioCtx: null,
+    // スナップショット関連
+    pendingCapture: null, // { rawCanvas, pointers, targetFeed }
+    selectedCategory: '現場確認',
+    snapshots: [],
+    // 音声文字起こし関連
+    recognition: null,
+    isSpeechActive: false,
+  };
+
+  // DOM 参照
+  const el = {};
+
+  function cacheElements() {
+    const ids = [
+      'toast-container',
+      'lobby-view',
+      'call-view',
+      'btn-open-settings-lobby',
+      'settings-badge-lobby',
+      'invite-card',
+      'invite-site-label',
+      'invite-room-label',
+      'invite-user-name',
+      'btn-join-invited',
+      'btn-cancel-invite',
+      'normal-lobby-card',
+      'input-site-name',
+      'input-user-name',
+      'btn-create-room',
+      'input-room-id',
+      'btn-join-room',
+      'connection-badge',
+      'connection-text',
+      'topbar-site-name',
+      'topbar-room-id',
+      'btn-copy-invite',
+      'btn-share-invite',
+      'btn-open-history',
+      'snapshot-count',
+      'btn-open-settings-call',
+      'stage-wrapper',
+      'main-video',
+      'pointer-canvas',
+      'main-video-label',
+      'pointer-hint-banner',
+      'waiting-overlay',
+      'waiting-room-id',
+      'btn-waiting-copy',
+      'btn-waiting-share',
+      'btn-dismiss-waiting',
+      'pip-container',
+      'pip-video',
+      'pip-label',
+      'btn-toggle-pointer',
+      'btn-capture',
+      'btn-switch-camera',
+      'btn-toggle-mic',
+      'mic-icon',
+      'mic-label',
+      'btn-toggle-speaker',
+      'speaker-icon',
+      'speaker-label',
+      'btn-open-minutes',
+      'rec-dot',
+      'btn-end-call',
+      'snapshot-modal',
+      'snapshot-preview-img',
+      'chk-burn-pointer',
+      'category-chips',
+      'snapshot-comment',
+      'snapshot-gas-warning',
+      'btn-download-local',
+      'btn-upload-snapshot',
+      'minutes-modal',
+      'history-tab-count',
+      'btn-toggle-speech',
+      'speech-btn-icon',
+      'speech-btn-label',
+      'speech-status',
+      'transcript-textarea',
+      'btn-generate-summary',
+      'ai-summary-result',
+      'ai-summary-text',
+      'ai-summary-links',
+      'btn-copy-summary',
+      'history-empty',
+      'history-list',
+      'settings-modal',
+      'setting-gas-url',
+      'setting-api-token',
+      'setting-include-gas-in-invite',
+      'btn-test-gas',
+      'gas-test-result',
+      'setting-turn-url',
+      'setting-turn-user',
+      'setting-turn-pass',
+      'setting-peer-host',
+      'setting-peer-port',
+      'btn-reset-settings',
+      'btn-save-settings',
+    ];
+    ids.forEach((id) => {
+      el[id] = document.getElementById(id);
+    });
+  }
+
+  /* =========================================================
+     初期化・設定管理 (localStorage)
+  ========================================================== */
+  function loadSettings() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        state.settings = { ...DEFAULT_SETTINGS, ...parsed };
+      }
+    } catch (err) {
+      console.warn('設定読み込みエラー:', err);
+      state.settings = { ...DEFAULT_SETTINGS };
+    }
+  }
+
+  function saveSettingsToStorage() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state.settings));
+    } catch (err) {
+      console.warn('設定保存エラー:', err);
+    }
+    updateSettingsBadge();
+  }
+
+  function updateSettingsBadge() {
+    const missing = !state.settings.gasUrl;
+    if (el['settings-badge-lobby']) {
+      el['settings-badge-lobby'].classList.toggle('hidden', !missing);
+    }
+  }
+
+  function applyUrlParameters() {
+    const params = new URLSearchParams(window.location.search);
+    const roomParam = (params.get('room') || '').trim();
+    const siteParam = (params.get('site') || '').trim();
+    const gasParam = (params.get('gas') || '').trim();
+
+    if (gasParam && !state.settings.gasUrl && /^https:\/\/script\.google\.com\//.test(gasParam)) {
+      state.settings.gasUrl = gasParam;
+      saveSettingsToStorage();
+    }
+
+    if (state.settings.lastUserName) {
+      el['input-user-name'].value = state.settings.lastUserName;
+      el['invite-user-name'].value = state.settings.lastUserName;
+    }
+    if (state.settings.lastSiteName) {
+      el['input-site-name'].value = state.settings.lastSiteName;
+    }
+
+    if (roomParam) {
+      el['invite-room-label'].textContent = roomParam;
+      el['invite-site-label'].textContent = siteParam || '未指定現場';
+      el['input-room-id'].value = roomParam;
+      if (siteParam) {
+        el['input-site-name'].value = siteParam;
+      }
+      el['invite-card'].classList.remove('hidden');
+      el['normal-lobby-card'].classList.add('hidden');
+    }
+
+    // Web Share API対応時は共有ボタンを表示
+    if (typeof navigator.share === 'function') {
+      el['btn-share-invite'].classList.remove('hidden');
+      el['btn-waiting-share'].classList.remove('hidden');
+    }
+  }
+
+  /* =========================================================
+     トースト通知・モーダル制御
+  ========================================================== */
+  function showToast(message, type = 'info') {
+    const div = document.createElement('div');
+    div.className = 'toast' + (type === 'warn' ? ' toast-warn' : type === 'error' ? ' toast-error' : '');
+    div.textContent = message;
+    el['toast-container'].appendChild(div);
+    setTimeout(() => {
+      div.style.opacity = '0';
+      div.style.transition = 'opacity 0.25s ease';
+      setTimeout(() => div.remove(), 260);
+    }, 3400);
+  }
+
+  function openModal(modalId) {
+    const modal = el[modalId];
+    if (modal) modal.classList.remove('hidden');
+  }
+
+  function closeModal(modalId) {
+    const modal = el[modalId];
+    if (modal) modal.classList.add('hidden');
+  }
+
+  function setConnectionStatus(mode, text) {
+    el['connection-badge'].className = 'status-badge ' + (
+      mode === 'connected' ? 'status-connected'
+        : mode === 'error' ? 'status-error'
+          : 'status-waiting'
+    );
+    el['connection-text'].textContent = text;
+  }
+
+  /* =========================================================
+     ランダムルームID生成 & 招待URL作成
+  ========================================================== */
+  function generateRoomId() {
+    const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+    const part = (len) => {
+      let s = '';
+      const arr = new Uint32Array(len);
+      crypto.getRandomValues(arr);
+      for (let i = 0; i < len; i++) {
+        s += chars[arr[i] % chars.length];
+      }
+      return s;
+    };
+    return 'rinjo-' + part(4) + '-' + part(4);
+  }
+
+  function buildInviteUrl() {
+    const url = new URL(window.location.href);
+    url.search = '';
+    url.searchParams.set('room', state.roomId);
+    if (state.siteName) {
+      url.searchParams.set('site', state.siteName);
+    }
+    if (state.settings.includeGasInInvite && state.settings.gasUrl) {
+      url.searchParams.set('gas', state.settings.gasUrl);
+    }
+    return url.toString();
+  }
+
+  async function copyInviteUrl() {
+    const inviteUrl = buildInviteUrl();
+    try {
+      await navigator.clipboard.writeText(inviteUrl);
+      showToast('招待URLをコピーしました。LINEやメールに貼り付けて送ってください。');
+    } catch (_) {
+      window.prompt('以下の招待URLをコピーして相手に送ってください:', inviteUrl);
+    }
+  }
+
+  async function shareInviteUrl() {
+    const inviteUrl = buildInviteUrl();
+    if (typeof navigator.share !== 'function') {
+      return copyInviteUrl();
+    }
+    try {
+      await navigator.share({
+        title: '遠隔臨場 招待リンク（' + state.siteName + '）',
+        text: '現場「' + state.siteName + '」の遠隔臨場ビデオ通話に参加してください。',
+        url: inviteUrl,
+      });
+    } catch (err) {
+      if (err && err.name !== 'AbortError') {
+        copyInviteUrl();
+      }
+    }
+  }
+
+  /* =========================================================
+     カメラ・マイク取得 ＆ 切替
+  ========================================================== */
+  async function acquireInitialMedia(role) {
+    const preferredFacing = role === 'host' ? 'environment' : 'user';
+    state.facingMode = preferredFacing;
+
+    // 1. 高画質＋希望カメラで取得試行
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: preferredFacing },
+          width: { ideal: 1280, max: 1920 },
+          height: { ideal: 720, max: 1080 },
+        },
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      await refreshDeviceLists();
+      return stream;
+    } catch (firstErr) {
+      console.warn('高画質カメラ取得失敗、標準設定へフォールバック:', firstErr);
+    }
+
+    // 2. 標準ビデオ＋音声
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      await refreshDeviceLists();
+      return stream;
+    } catch (secondErr) {
+      console.warn('標準ビデオ取得失敗、音声のみへフォールバック:', secondErr);
+    }
+
+    // 3. カメラ無しPC向け：音声のみ＋ダミー映像トラック
+    try {
+      const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const dummyCanvas = document.createElement('canvas');
+      dummyCanvas.width = 640;
+      dummyCanvas.height = 360;
+      const ctx = dummyCanvas.getContext('2d');
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, 640, 360);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = 'bold 28px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('カメラ未接続（音声のみ参加）', 320, 188);
+      const videoTrack = dummyCanvas.captureStream(1).getVideoTracks()[0];
+      audioStream.addTrack(videoTrack);
+      showToast('カメラが見つからないため音声のみで参加します。', 'warn');
+      return audioStream;
+    } catch (thirdErr) {
+      throw new Error(
+        'カメラ・マイクの許可が必要です。ブラウザの設定でカメラとマイクを許可してから再度お試しください。（詳細: '
+        + thirdErr.message + '）'
+      );
+    }
+  }
+
+  async function refreshDeviceLists() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      state.videoDeviceIds = devices
+        .filter((d) => d.kind === 'videoinput')
+        .map((d) => d.deviceId);
+      state.audioOutputDevices = devices.filter((d) => d.kind === 'audiooutput');
+    } catch (err) {
+      console.warn('デバイス一覧取得エラー:', err);
+    }
+  }
+
+  async function switchCamera() {
+    if (!state.localStream) return;
+
+    const nextFacing = state.facingMode === 'environment' ? 'user' : 'environment';
+    const oldVideoTracks = state.localStream.getVideoTracks();
+    // モバイルブラウザでは既存トラックをstopしないと別カメラを開けない端末がある
+    oldVideoTracks.forEach((t) => t.stop());
+
+    let newStream = null;
+    try {
+      newStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { exact: nextFacing },
+          width: { ideal: 1280, max: 1920 },
+          height: { ideal: 720, max: 1080 },
+        },
+        audio: false,
+      });
+      state.facingMode = nextFacing;
+    } catch (_) {
+      // exact非対応端末・PC複数カメラ向けフォールバック
+      await refreshDeviceLists();
+      if (state.videoDeviceIds.length > 1) {
+        state.currentVideoDeviceIndex = (state.currentVideoDeviceIndex + 1) % state.videoDeviceIds.length;
+        const deviceId = state.videoDeviceIds[state.currentVideoDeviceIndex];
+        try {
+          newStream = await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: deviceId } },
+            audio: false,
+          });
+        } catch (devErr) {
+          console.warn('deviceId切替失敗:', devErr);
+        }
+      }
+      if (!newStream) {
+        try {
+          newStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: nextFacing } },
+            audio: false,
+          });
+          state.facingMode = nextFacing;
+        } catch (fallbackErr) {
+          showToast('カメラの切替に失敗しました: ' + fallbackErr.message, 'error');
+          return;
+        }
+      }
+    }
+
+    const newVideoTrack = newStream.getVideoTracks()[0];
+    oldVideoTracks.forEach((t) => state.localStream.removeTrack(t));
+    state.localStream.addTrack(newVideoTrack);
+
+    // 通話中のPeerConnectionトラックを切断なしで差し替え
+    if (state.mediaCall && state.mediaCall.peerConnection) {
+      const senders = state.mediaCall.peerConnection.getSenders();
+      const videoSender = senders.find((s) => s.track && s.track.kind === 'video');
+      if (videoSender) {
+        try {
+          await videoSender.replaceTrack(newVideoTrack);
+        } catch (repErr) {
+          console.warn('replaceTrackエラー:', repErr);
+        }
+      }
+    }
+
+    bindStreamsToVideos();
+    showToast(state.facingMode === 'environment' ? '外カメラ（現場撮影用）に切り替えました' : '内カメラに切り替えました');
+  }
+
+  function toggleMic() {
+    if (!state.localStream) return;
+    state.isMicMuted = !state.isMicMuted;
+    state.localStream.getAudioTracks().forEach((track) => {
+      track.enabled = !state.isMicMuted;
+    });
+    el['btn-toggle-mic'].classList.toggle('is-muted', state.isMicMuted);
+    el['btn-toggle-mic'].setAttribute('aria-pressed', String(state.isMicMuted));
+    el['mic-icon'].textContent = state.isMicMuted ? '🔇' : '🎤';
+    el['mic-label'].textContent = state.isMicMuted ? 'マイク OFF' : 'マイク ON';
+  }
+
+  async function toggleSpeaker() {
+    const remoteVideoEl = state.mainSource === 'remote' ? el['main-video'] : el['pip-video'];
+
+    // setSinkId対応かつ複数出力先がある場合は出力デバイスを切替
+    await refreshDeviceLists();
+    if (
+      remoteVideoEl
+      && typeof remoteVideoEl.setSinkId === 'function'
+      && state.audioOutputDevices.length > 1
+      && !state.isSpeakerMuted
+    ) {
+      state.currentAudioOutputIndex = (state.currentAudioOutputIndex + 1) % state.audioOutputDevices.length;
+      const targetDevice = state.audioOutputDevices[state.currentAudioOutputIndex];
+      try {
+        await remoteVideoEl.setSinkId(targetDevice.deviceId);
+        showToast('音声出力切替: ' + (targetDevice.label || 'スピーカー ' + (state.currentAudioOutputIndex + 1)));
+        return;
+      } catch (err) {
+        console.warn('setSinkId切替失敗:', err);
+      }
+    }
+
+    // 標準動作：相手音声のミュート切替
+    state.isSpeakerMuted = !state.isSpeakerMuted;
+    el['btn-toggle-speaker'].classList.toggle('is-muted', state.isSpeakerMuted);
+    el['speaker-icon'].textContent = state.isSpeakerMuted ? '🔇' : '🔊';
+    el['speaker-label'].textContent = state.isSpeakerMuted ? '音声 OFF' : '音声 ON';
+    applyVideoMuteStates();
+    showToast(state.isSpeakerMuted ? '相手の音声を消音にしました' : '相手の音声をONにしました');
+  }
+
+  /* =========================================================
+     映像レイアウト（メイン ⇔ PiP 入替）
+  ========================================================== */
+  function currentMainFeed() {
+    // どちらのカメラ映像が現在メインに表示されているか ('host' | 'guest')
+    if (state.role === 'host') {
+      return state.mainSource === 'local' ? 'host' : 'guest';
+    }
+    return state.mainSource === 'remote' ? 'host' : 'guest';
+  }
+
+  function applyVideoMuteStates() {
+    // 自分の映像はハウリング防止のため必ずミュート
+    el['main-video'].muted = state.mainSource === 'local' ? true : state.isSpeakerMuted;
+    el['pip-video'].muted = state.mainSource === 'local' ? state.isSpeakerMuted : true;
+  }
+
+  function bindStreamsToVideos() {
+    const mainStream = state.mainSource === 'local' ? state.localStream : state.remoteStream;
+    const pipStream = state.mainSource === 'local' ? state.remoteStream : state.localStream;
+
+    if (el['main-video'].srcObject !== mainStream) {
+      el['main-video'].srcObject = mainStream || null;
+    }
+    if (el['pip-video'].srcObject !== pipStream) {
+      el['pip-video'].srcObject = pipStream || null;
+    }
+
+    applyVideoMuteStates();
+
+    // モバイル自動再生補助
+    el['main-video'].play().catch(() => {});
+    el['pip-video'].play().catch(() => {});
+
+    const mainFeed = currentMainFeed();
+    const peerDisplay = state.peerName || (state.role === 'host' ? '監督員・事務所' : '現場側');
+    if (mainFeed === 'host') {
+      el['main-video-label'].textContent = state.role === 'host'
+        ? '📱 現場カメラ映像（自分・ここに相手の指差しが表示されます）'
+        : '📱 現場カメラ映像（' + peerDisplay + '）';
+      el['pip-label'].textContent = state.role === 'host' ? peerDisplay : '自分';
+    } else {
+      el['main-video-label'].textContent = state.role === 'guest'
+        ? '💻 自分のカメラ映像'
+        : '💻 ' + peerDisplay + ' の映像';
+      el['pip-label'].textContent = '現場カメラ';
+    }
+
+    el['pip-container'].classList.toggle('hidden', !pipStream);
+  }
+
+  function swapMainAndPip() {
+    if (!state.remoteStream) {
+      showToast('相手が参加すると映像の入れ替えができます。', 'warn');
+      return;
+    }
+    state.mainSource = state.mainSource === 'local' ? 'remote' : 'local';
+    bindStreamsToVideos();
+  }
+
+  /* =========================================================
+     PeerJS 接続構築・データチャンネル同期
+  ========================================================== */
+  function buildPeerOptions() {
+    const iceServers = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+    ];
+    if (state.settings.turnUrl) {
+      const turnConfig = { urls: state.settings.turnUrl };
+      if (state.settings.turnUser) turnConfig.username = state.settings.turnUser;
+      if (state.settings.turnPass) turnConfig.credential = state.settings.turnPass;
+      iceServers.push(turnConfig);
+    }
+
+    const opts = {
+      debug: 1,
+      config: { iceServers },
+    };
+    if (state.settings.peerHost) {
+      opts.host = state.settings.peerHost;
+      opts.secure = true;
+      if (state.settings.peerPort) {
+        opts.port = Number(state.settings.peerPort);
+      }
+    }
+    return opts;
+  }
+
+  async function startSession(role, roomId, siteName, userName) {
+    if (typeof window.Peer !== 'function') {
+      showToast('通信ライブラリの読み込みに失敗しました。ネットワーク接続を確認してください。', 'error');
+      return;
+    }
+
+    state.role = role;
+    state.roomId = roomId;
+    state.siteName = siteName || '未指定現場';
+    state.userName = userName || '山田太郎';
+    state.peerName = '';
+    state.mainSource = role === 'host' ? 'local' : 'remote';
+    state.isPointerMode = true;
+    state.snapshots = [];
+    state.pointers = [];
+    state.lastPointer = null;
+
+    // ユーザー名・現場名を次回向けに記憶
+    state.settings.lastUserName = state.userName;
+    state.settings.lastSiteName = state.siteName;
+    saveSettingsToStorage();
+
+    try {
+      state.localStream = await acquireInitialMedia(role);
+    } catch (mediaErr) {
+      showToast(mediaErr.message, 'error');
+      return;
+    }
+
+    // 画面遷移
+    el['lobby-view'].classList.add('hidden');
+    el['call-view'].classList.remove('hidden');
+    el['topbar-site-name'].textContent = state.siteName;
+    el['topbar-room-id'].textContent = state.roomId;
+    el['waiting-room-id'].textContent = state.roomId;
+    updateSnapshotHistoryUI();
+    updatePointerModeUI();
+    bindStreamsToVideos();
+    startPointerRenderLoop();
+
+    if (role === 'host') {
+      el['waiting-overlay'].classList.remove('hidden');
+      setConnectionStatus('waiting', '相手待機中');
+    } else {
+      el['waiting-overlay'].classList.add('hidden');
+      setConnectionStatus('waiting', '接続中...');
+    }
+
+    // PeerJS 初期化
+    const peerOptions = buildPeerOptions();
+    const myPeerId = role === 'host' ? state.roomId : undefined;
+    const peer = myPeerId ? new window.Peer(myPeerId, peerOptions) : new window.Peer(peerOptions);
+    state.peer = peer;
+
+    peer.on('open', (id) => {
+      console.log('Peer open:', id);
+      if (role === 'host') {
+        setConnectionStatus('waiting', '相手待機中');
+        showToast('ルームを作成しました。招待URLを相手へ送ってください。');
+      } else {
+        setConnectionStatus('waiting', '現場へ発信中...');
+        connectToHost(state.roomId);
+      }
+    });
+
+    // ホスト側：着信ビデオ通話の応答
+    peer.on('call', (incomingCall) => {
+      if (state.mediaCall && state.mediaCall.open) {
+        state.mediaCall.close();
+      }
+      state.mediaCall = incomingCall;
+      incomingCall.answer(state.localStream);
+      attachMediaCallEvents(incomingCall);
+    });
+
+    // ホスト側：データチャンネル着信
+    peer.on('connection', (incomingConn) => {
+      attachDataConnEvents(incomingConn);
+    });
+
+    peer.on('disconnected', () => {
+      setConnectionStatus('error', '再接続中...');
+      if (state.peer && !state.peer.destroyed) {
+        state.peer.reconnect();
+      }
+    });
+
+    peer.on('error', (err) => {
+      console.error('Peer error:', err);
+      if (err.type === 'peer-unavailable') {
+        setConnectionStatus('error', 'ルームが見つかりません');
+        showToast('指定されたルーム番号の現場がまだ開いていません。番号を確認してください。', 'error');
+      } else if (err.type === 'unavailable-id') {
+        setConnectionStatus('error', 'ルーム番号重複');
+        showToast('同じルーム番号が使用中です。通話終了して新しく作成してください。', 'error');
+      } else {
+        setConnectionStatus('error', '通信エラー');
+        showToast('通信エラーが発生しました: ' + (err.message || err.type), 'error');
+      }
+    });
+  }
+
+  function connectToHost(hostPeerId) {
+    if (!state.peer || !state.localStream) return;
+
+    // データチャンネル接続
+    const conn = state.peer.connect(hostPeerId, { reliable: true });
+    attachDataConnEvents(conn);
+
+    // ビデオ通話発信
+    const call = state.peer.call(hostPeerId, state.localStream);
+    state.mediaCall = call;
+    attachMediaCallEvents(call);
+  }
+
+  function attachMediaCallEvents(call) {
+    call.on('stream', (remoteStream) => {
+      state.remoteStream = remoteStream;
+      el['waiting-overlay'].classList.add('hidden');
+      setConnectionStatus('connected', '通話中');
+      bindStreamsToVideos();
+      showToast('ビデオ通話が接続されました');
+    });
+
+    call.on('close', () => {
+      state.remoteStream = null;
+      bindStreamsToVideos();
+      setConnectionStatus('waiting', '相手が退出しました');
+      showToast('相手との通話が切断されました', 'warn');
+    });
+
+    call.on('error', (err) => {
+      console.error('MediaCall error:', err);
+      showToast('映像通話エラー: ' + err.message, 'error');
+    });
+  }
+
+  function attachDataConnEvents(conn) {
+    state.dataConn = conn;
+
+    conn.on('open', () => {
+      sendDataMessage({
+        type: 'hello',
+        userName: state.userName,
+        role: state.role,
+        siteName: state.siteName,
+      });
+    });
+
+    conn.on('data', (msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      switch (msg.type) {
+        case 'hello':
+          state.peerName = msg.userName || '相手';
+          if (state.role === 'guest' && msg.siteName && state.siteName === '未指定現場') {
+            state.siteName = msg.siteName;
+            el['topbar-site-name'].textContent = state.siteName;
+          }
+          bindStreamsToVideos();
+          showToast(state.peerName + ' さんが参加しました');
+          break;
+
+        case 'pointer':
+          addPointerMarker({
+            xRatio: Number(msg.xRatio),
+            yRatio: Number(msg.yRatio),
+            senderName: String(msg.senderName || '相手'),
+            targetFeed: msg.targetFeed === 'guest' ? 'guest' : 'host',
+            color: msg.color || '#ef4444',
+            isRemote: true,
+          });
+          playPointerBeep();
+          break;
+
+        case 'snapshot_saved':
+          if (msg.record) {
+            state.snapshots.unshift(msg.record);
+            updateSnapshotHistoryUI();
+            showToast(msg.record.authorName + ' さんが証拠写真を保存しました');
+          }
+          break;
+
+        case 'transcript_line':
+          if (msg.line) {
+            appendTranscriptLine(msg.line, false);
+          }
+          break;
+
+        default:
+          break;
+      }
+    });
+
+    conn.on('close', () => {
+      if (state.dataConn === conn) {
+        state.dataConn = null;
+      }
+    });
+  }
+
+  function sendDataMessage(payload) {
+    if (state.dataConn && state.dataConn.open) {
+      try {
+        state.dataConn.send(payload);
+      } catch (err) {
+        console.warn('DataChannel送信失敗:', err);
+      }
+    }
+  }
+
+  function endCall() {
+    if (!window.confirm('通話を終了して最初の画面に戻りますか？')) {
+      return;
+    }
+    cleanupSession();
+    el['call-view'].classList.add('hidden');
+    el['lobby-view'].classList.remove('hidden');
+    showToast('通話を終了しました');
+  }
+
+  function cleanupSession() {
+    stopSpeechRecognition();
+
+    if (state.pointerAnimId) {
+      cancelAnimationFrame(state.pointerAnimId);
+      state.pointerAnimId = null;
+    }
+
+    if (state.dataConn) {
+      try { state.dataConn.close(); } catch (_) {}
+      state.dataConn = null;
+    }
+    if (state.mediaCall) {
+      try { state.mediaCall.close(); } catch (_) {}
+      state.mediaCall = null;
+    }
+    if (state.peer) {
+      try { state.peer.destroy(); } catch (_) {}
+      state.peer = null;
+    }
+    if (state.localStream) {
+      state.localStream.getTracks().forEach((t) => t.stop());
+      state.localStream = null;
+    }
+    state.remoteStream = null;
+    el['main-video'].srcObject = null;
+    el['pip-video'].srcObject = null;
+  }
+
+  /* =========================================================
+     リモート指差しポインタ（Canvas 精密相対座標同期描画）
+  ========================================================== */
+  function updatePointerModeUI() {
+    el['btn-toggle-pointer'].classList.toggle('is-active', state.isPointerMode);
+    el['btn-toggle-pointer'].setAttribute('aria-pressed', String(state.isPointerMode));
+    el['stage-wrapper'].classList.toggle('pointer-active', state.isPointerMode);
+    el['pointer-canvas'].classList.toggle('pointer-disabled', !state.isPointerMode);
+    el['pointer-hint-banner'].classList.toggle('hidden', !state.isPointerMode);
+  }
+
+  function togglePointerMode() {
+    state.isPointerMode = !state.isPointerMode;
+    updatePointerModeUI();
+    showToast(state.isPointerMode ? '指差しモードON：画面をタップして指差せます' : '指差しモードOFF');
+  }
+
+  /**
+   * object-fit: contain の <video> 内で実際に映像が描画されている矩形を算出
+   * 縦画面スマホと横画面PCの間でも座標ズレをゼロにする
+   */
+  function getRenderedVideoRect(videoEl) {
+    const cw = videoEl.clientWidth;
+    const ch = videoEl.clientHeight;
+    const vw = videoEl.videoWidth;
+    const vh = videoEl.videoHeight;
+
+    if (!cw || !ch || !vw || !vh) {
+      return { left: 0, top: 0, width: cw || 1, height: ch || 1 };
+    }
+
+    const containerRatio = cw / ch;
+    const videoRatio = vw / vh;
+
+    let renderWidth, renderHeight, offsetX, offsetY;
+    if (videoRatio > containerRatio) {
+      renderWidth = cw;
+      renderHeight = cw / videoRatio;
+      offsetX = 0;
+      offsetY = (ch - renderHeight) / 2;
+    } else {
+      renderHeight = ch;
+      renderWidth = ch * videoRatio;
+      offsetX = (cw - renderWidth) / 2;
+      offsetY = 0;
+    }
+
+    return {
+      left: offsetX,
+      top: offsetY,
+      width: renderWidth,
+      height: renderHeight,
+    };
+  }
+
+  function handleCanvasPointerDown(ev) {
+    if (!state.isPointerMode) return;
+    const videoEl = el['main-video'];
+    if (!videoEl.videoWidth || !videoEl.videoHeight) return;
+
+    const canvasRect = el['pointer-canvas'].getBoundingClientRect();
+    const clickX = ev.clientX - canvasRect.left;
+    const clickY = ev.clientY - canvasRect.top;
+
+    const vRect = getRenderedVideoRect(videoEl);
+    const xRatio = (clickX - vRect.left) / vRect.width;
+    const yRatio = (clickY - vRect.top) / vRect.height;
+
+    // 映像外の黒帯タップは無視
+    if (xRatio < 0 || xRatio > 1 || yRatio < 0 || yRatio > 1) return;
+
+    const targetFeed = currentMainFeed();
+    const color = state.role === 'guest' ? '#ef4444' : '#f97316';
+    const marker = {
+      xRatio,
+      yRatio,
+      senderName: state.userName,
+      targetFeed,
+      color,
+      isRemote: false,
+    };
+
+    addPointerMarker(marker);
+    playPointerBeep();
+
+    sendDataMessage({
+      type: 'pointer',
+      xRatio,
+      yRatio,
+      senderName: state.userName,
+      targetFeed,
+      color,
+    });
+  }
+
+  function addPointerMarker(marker) {
+    const now = performance.now();
+    const item = {
+      ...marker,
+      createdAt: now,
+    };
+    state.pointers.push(item);
+    if (state.pointers.length > 8) {
+      state.pointers.shift();
+    }
+    state.lastPointer = item;
+  }
+
+  function drawSinglePointer(ctx, px, py, marker, progress, scale = 1) {
+    const alpha = progress > 0.8 ? Math.max(0, 1 - (progress - 0.8) / 0.2) : 1;
+    const pulseRadius = (16 + progress * 38) * scale;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // 1. 波紋（パルス円）
+    ctx.beginPath();
+    ctx.arc(px, py, pulseRadius, 0, Math.PI * 2);
+    ctx.strokeStyle = marker.color || '#ef4444';
+    ctx.lineWidth = Math.max(2, 4 * (1 - progress * 0.6)) * scale;
+    ctx.stroke();
+
+    // 2. ターゲット中心円（白フチ＋赤丸）
+    ctx.beginPath();
+    ctx.arc(px, py, 10 * scale, 0, Math.PI * 2);
+    ctx.fillStyle = marker.color || '#ef4444';
+    ctx.fill();
+    ctx.lineWidth = 3 * scale;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+
+    // 3. 目立つ矢印（右斜め下から対象ポイントを指す）
+    const tipX = px + 6 * scale;
+    const tipY = py + 6 * scale;
+    const tailX = px + 46 * scale;
+    const tailY = py + 46 * scale;
+
+    // 矢印の軸（白フチ → 色）
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(tailX, tailY);
+    ctx.lineTo(tipX, tipY);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 11 * scale;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(tailX, tailY);
+    ctx.lineTo(tipX, tipY);
+    ctx.strokeStyle = marker.color || '#ef4444';
+    ctx.lineWidth = 6 * scale;
+    ctx.stroke();
+
+    // 矢じり
+    const headLen = 18 * scale;
+    ctx.beginPath();
+    ctx.moveTo(tipX, tipY);
+    ctx.lineTo(tipX + headLen, tipY + 3 * scale);
+    ctx.lineTo(tipX + 3 * scale, tipY + headLen);
+    ctx.closePath();
+    ctx.fillStyle = marker.color || '#ef4444';
+    ctx.fill();
+    ctx.lineWidth = 2.5 * scale;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+
+    // 4. 指差し者名ラベル
+    const labelText = '👆 ' + (marker.senderName || '指差し');
+    ctx.font = 'bold ' + Math.round(14 * scale) + 'px sans-serif';
+    const textW = ctx.measureText(labelText).width;
+    const padX = 10 * scale;
+    const boxW = textW + padX * 2;
+    const boxH = 26 * scale;
+    const boxX = Math.max(8, Math.min(ctx.canvas.width - boxW - 8, px - boxW / 2));
+    const boxY = Math.max(8, py - 46 * scale);
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    roundRectPath(ctx, boxX, boxY, boxW, boxH, 8 * scale);
+    ctx.fill();
+    ctx.lineWidth = 2 * scale;
+    ctx.strokeStyle = marker.color || '#ef4444';
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(labelText, boxX + padX, boxY + boxH / 2);
+
+    ctx.restore();
+  }
+
+  function roundRectPath(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function startPointerRenderLoop() {
+    const canvas = el['pointer-canvas'];
+    const ctx = canvas.getContext('2d');
+
+    const render = () => {
+      const cw = canvas.clientWidth;
+      const ch = canvas.clientHeight;
+      if (cw && ch && (canvas.width !== cw || canvas.height !== ch)) {
+        canvas.width = cw;
+        canvas.height = ch;
+      }
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      const now = performance.now();
+      state.pointers = state.pointers.filter((p) => now - p.createdAt < POINTER_DURATION_MS);
+
+      const activeFeed = currentMainFeed();
+      const vRect = getRenderedVideoRect(el['main-video']);
+
+      state.pointers.forEach((p) => {
+        if (p.targetFeed !== activeFeed) return;
+        const progress = Math.min(1, (now - p.createdAt) / POINTER_DURATION_MS);
+        const px = vRect.left + p.xRatio * vRect.width;
+        const py = vRect.top + p.yRatio * vRect.height;
+        drawSinglePointer(ctx, px, py, p, progress, 1);
+      });
+
+      state.pointerAnimId = requestAnimationFrame(render);
+    };
+
+    if (state.pointerAnimId) cancelAnimationFrame(state.pointerAnimId);
+    state.pointerAnimId = requestAnimationFrame(render);
+  }
+
+  function playPointerBeep() {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!state.audioCtx) state.audioCtx = new AudioCtx();
+      if (state.audioCtx.state === 'suspended') {
+        state.audioCtx.resume().catch(() => {});
+      }
+      const osc = state.audioCtx.createOscillator();
+      const gain = state.audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, state.audioCtx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(1180, state.audioCtx.currentTime + 0.08);
+      gain.gain.setValueAtTime(0.08, state.audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, state.audioCtx.currentTime + 0.14);
+      osc.connect(gain);
+      gain.connect(state.audioCtx.destination);
+      osc.start();
+      osc.stop(state.audioCtx.currentTime + 0.15);
+    } catch (_) {
+      // 効果音再生不可の環境は無視
+    }
+  }
+
+  /* =========================================================
+     高画質スナップショット撮影 ＆ GASクラウド直送
+  ========================================================== */
+  function openSnapshotCapture() {
+    const videoEl = el['main-video'];
+    if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) {
+      showToast('映像がまだ表示されていません。少し待ってから撮影してください。', 'warn');
+      return;
+    }
+
+    // ネイティブ解像度でオフスクリーンCanvasへ静止画を即フリーズキャプチャ
+    let w = videoEl.videoWidth;
+    let h = videoEl.videoHeight;
+    const longest = Math.max(w, h);
+    if (longest > MAX_CAPTURE_EDGE) {
+      const ratio = MAX_CAPTURE_EDGE / longest;
+      w = Math.round(w * ratio);
+      h = Math.round(h * ratio);
+    }
+
+    const rawCanvas = document.createElement('canvas');
+    rawCanvas.width = w;
+    rawCanvas.height = h;
+    const rawCtx = rawCanvas.getContext('2d');
+    rawCtx.drawImage(videoEl, 0, 0, w, h);
+
+    const activeFeed = currentMainFeed();
+    const now = performance.now();
+    let capturePointers = state.pointers.filter((p) => p.targetFeed === activeFeed);
+    if (
+      capturePointers.length === 0
+      && state.lastPointer
+      && state.lastPointer.targetFeed === activeFeed
+      && now - state.lastPointer.createdAt < LAST_POINTER_KEEP_MS
+    ) {
+      capturePointers = [state.lastPointer];
+    }
+
+    state.pendingCapture = {
+      rawCanvas,
+      pointers: capturePointers,
+      targetFeed: activeFeed,
+    };
+
+    el['chk-burn-pointer'].checked = capturePointers.length > 0;
+    el['chk-burn-pointer'].disabled = capturePointers.length === 0;
+    el['snapshot-comment'].value = '';
+    el['snapshot-gas-warning'].classList.toggle('hidden', Boolean(state.settings.gasUrl));
+    el['btn-upload-snapshot'].disabled = !state.settings.gasUrl;
+
+    renderSnapshotPreview();
+    openModal('snapshot-modal');
+  }
+
+  function buildFinalSnapshotDataUrl() {
+    if (!state.pendingCapture) return '';
+    const { rawCanvas, pointers } = state.pendingCapture;
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = rawCanvas.width;
+    outCanvas.height = rawCanvas.height;
+    const ctx = outCanvas.getContext('2d');
+    ctx.drawImage(rawCanvas, 0, 0);
+
+    if (el['chk-burn-pointer'].checked && pointers.length > 0) {
+      const scale = Math.max(1, outCanvas.width / 800);
+      pointers.forEach((p) => {
+        const px = p.xRatio * outCanvas.width;
+        const py = p.yRatio * outCanvas.height;
+        drawSinglePointer(ctx, px, py, p, 0.25, scale);
+      });
+    }
+
+    return outCanvas.toDataURL('image/jpeg', 0.9);
+  }
+
+  function renderSnapshotPreview() {
+    const dataUrl = buildFinalSnapshotDataUrl();
+    if (dataUrl) {
+      el['snapshot-preview-img'].src = dataUrl;
+    }
+  }
+
+  function downloadSnapshotLocal() {
+    const dataUrl = buildFinalSnapshotDataUrl();
+    if (!dataUrl) return;
+    const a = document.createElement('a');
+    const ts = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+    a.href = dataUrl;
+    a.download = 'rinjo_' + ts + '.jpg';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    showToast('証拠写真を端末にダウンロードしました');
+  }
+
+  async function uploadSnapshotToGas() {
+    if (!state.settings.gasUrl) {
+      showToast('先に「⚙️ 保存先設定」でGAS WebアプリURLを設定してください。', 'warn');
+      return;
+    }
+
+    const dataUrl = buildFinalSnapshotDataUrl();
+    if (!dataUrl) return;
+
+    const btn = el['btn-upload-snapshot'];
+    const prevHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span>⏳</span><span>保存中...</span>';
+
+    try {
+      const res = await postToGas({
+        action: 'save_snapshot',
+        roomId: state.roomId,
+        siteName: state.siteName,
+        authorName: state.userName,
+        authorRole: state.role === 'host' ? '現場側' : '監督員・事務所',
+        category: state.selectedCategory,
+        comment: el['snapshot-comment'].value.trim(),
+        hasPointer: el['chk-burn-pointer'].checked && state.pendingCapture.pointers.length > 0,
+        imageBase64: dataUrl,
+      });
+
+      const record = {
+        timestamp: res.timestamp || new Date().toLocaleString('ja-JP'),
+        authorName: state.userName,
+        category: state.selectedCategory,
+        comment: el['snapshot-comment'].value.trim(),
+        fileName: res.fileName || '',
+        fileUrl: res.fileUrl || '',
+        notionPageUrl: res.notionPageUrl || '',
+        thumbUrl: dataUrl,
+      };
+
+      state.snapshots.unshift(record);
+      updateSnapshotHistoryUI();
+
+      // 相手側にも保存通知を送信（サムネイルは軽量化のため省略しURLのみ共有）
+      sendDataMessage({
+        type: 'snapshot_saved',
+        record: { ...record, thumbUrl: '' },
+      });
+
+      closeModal('snapshot-modal');
+      showToast('Google Drive・記録に証拠写真を保存しました！');
+      if (Array.isArray(res.warnings) && res.warnings.length > 0) {
+        showToast(res.warnings.join(' / '), 'warn');
+      }
+    } catch (err) {
+      showToast('保存に失敗しました: ' + err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = prevHtml;
+    }
+  }
+
+  function updateSnapshotHistoryUI() {
+    const count = state.snapshots.length;
+    el['snapshot-count'].textContent = String(count);
+    el['history-tab-count'].textContent = String(count);
+    el['history-empty'].classList.toggle('hidden', count > 0);
+
+    const list = el['history-list'];
+    list.innerHTML = '';
+
+    state.snapshots.forEach((item) => {
+      const li = document.createElement('li');
+      li.className = 'history-item';
+
+      if (item.thumbUrl) {
+        const img = document.createElement('img');
+        img.className = 'history-thumb';
+        img.src = item.thumbUrl;
+        img.alt = item.category;
+        li.appendChild(img);
+      }
+
+      const info = document.createElement('div');
+      info.className = 'history-info';
+
+      const head = document.createElement('div');
+      head.className = 'history-head';
+      const tag = document.createElement('span');
+      tag.className = 'history-tag';
+      tag.textContent = item.category || '現場確認';
+      const meta = document.createElement('span');
+      meta.textContent = (item.timestamp || '') + ' / ' + (item.authorName || '');
+      head.appendChild(tag);
+      head.appendChild(meta);
+      info.appendChild(head);
+
+      if (item.comment) {
+        const comment = document.createElement('div');
+        comment.className = 'history-comment';
+        comment.textContent = item.comment;
+        info.appendChild(comment);
+      }
+
+      const links = document.createElement('div');
+      links.className = 'history-links';
+      if (item.fileUrl) {
+        const aDrive = document.createElement('a');
+        aDrive.href = item.fileUrl;
+        aDrive.target = '_blank';
+        aDrive.rel = 'noopener noreferrer';
+        aDrive.textContent = '📁 Google Driveで写真を見る';
+        links.appendChild(aDrive);
+      }
+      if (item.notionPageUrl) {
+        const aNotion = document.createElement('a');
+        aNotion.href = item.notionPageUrl;
+        aNotion.target = '_blank';
+        aNotion.rel = 'noopener noreferrer';
+        aNotion.textContent = '📘 Notion記録を開く';
+        links.appendChild(aNotion);
+      }
+      info.appendChild(links);
+
+      li.appendChild(info);
+      list.appendChild(li);
+    });
+  }
+
+  /* =========================================================
+     拡張枠：Web Speech API 音声文字起こし ＆ Gemini AI議事録
+  ========================================================== */
+  function toggleSpeechRecognition() {
+    if (state.isSpeechActive) {
+      stopSpeechRecognition();
+      return;
+    }
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      showToast('このブラウザは音声自動文字起こしに非対応です。下の欄へ手動メモを入力できます。', 'warn');
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = 'ja-JP';
+    recognition.continuous = true;
+    recognition.interimResults = false;
+
+    recognition.onresult = (event) => {
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        if (event.results[i].isFinal) {
+          const text = event.results[i][0].transcript.trim();
+          if (!text) continue;
+          const timeStr = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+          const line = '[' + timeStr + '] ' + state.userName + ': ' + text;
+          appendTranscriptLine(line, true);
+        }
+      }
+    };
+
+    recognition.onerror = (ev) => {
+      console.warn('SpeechRecognition error:', ev.error);
+      if (ev.error === 'not-allowed') {
+        stopSpeechRecognition();
+        showToast('音声認識のマイク権限が許可されていません。', 'error');
+      }
+    };
+
+    recognition.onend = () => {
+      // 録音中フラグが立っていれば自動再開（Chromeの無音タイムアウト対策）
+      if (state.isSpeechActive && state.recognition) {
+        try {
+          state.recognition.start();
+        } catch (_) {}
+      }
+    };
+
+    try {
+      recognition.start();
+      state.recognition = recognition;
+      state.isSpeechActive = true;
+      updateSpeechUI();
+      showToast('音声文字起こしを開始しました');
+    } catch (err) {
+      showToast('音声認識の開始に失敗しました: ' + err.message, 'error');
+    }
+  }
+
+  function stopSpeechRecognition() {
+    state.isSpeechActive = false;
+    if (state.recognition) {
+      try { state.recognition.onend = null; } catch (_) {}
+      try { state.recognition.stop(); } catch (_) {}
+      state.recognition = null;
+    }
+    updateSpeechUI();
+  }
+
+  function updateSpeechUI() {
+    el['rec-dot'].classList.toggle('hidden', !state.isSpeechActive);
+    el['speech-btn-icon'].textContent = state.isSpeechActive ? '⏹️' : '🎙️';
+    el['speech-btn-label'].textContent = state.isSpeechActive ? '音声文字起こしを停止' : '音声文字起こしを開始';
+    el['speech-status'].textContent = state.isSpeechActive ? '● 文字起こし中...' : '停止中';
+    el['speech-status'].classList.toggle('is-recording', state.isSpeechActive);
+  }
+
+  function appendTranscriptLine(line, broadcast) {
+    const area = el['transcript-textarea'];
+    area.value = area.value ? (area.value + '\n' + line) : line;
+    area.scrollTop = area.scrollHeight;
+    if (broadcast) {
+      sendDataMessage({ type: 'transcript_line', line });
+    }
+  }
+
+  async function generateAiSummary() {
+    if (!state.settings.gasUrl) {
+      showToast('先に「⚙️ 保存先設定」でGAS WebアプリURLを設定してください。', 'warn');
+      return;
+    }
+
+    const transcript = el['transcript-textarea'].value.trim();
+    if (!transcript && state.snapshots.length === 0) {
+      showToast('音声メモまたは撮影記録がありません。メモを入力してから実行してください。', 'warn');
+      return;
+    }
+
+    const btn = el['btn-generate-summary'];
+    const prevHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span>⏳</span><span>AI議事録を作成・保存中...</span>';
+
+    try {
+      const participants = [state.userName, state.peerName].filter(Boolean).join(' / ');
+      const snapshotMeta = state.snapshots.map((s) => ({
+        timestamp: s.timestamp,
+        category: s.category,
+        authorName: s.authorName,
+        comment: s.comment,
+        fileUrl: s.fileUrl,
+      }));
+
+      const res = await postToGas({
+        action: 'summarize_meeting',
+        roomId: state.roomId,
+        siteName: state.siteName,
+        participants,
+        transcript,
+        snapshots: snapshotMeta,
+      });
+
+      el['ai-summary-text'].textContent = res.summary || '';
+      el['ai-summary-links'].innerHTML = '';
+      if (res.notionPageUrl) {
+        const a = document.createElement('a');
+        a.href = res.notionPageUrl;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = '📘 Notionに保存された議事録を開く';
+        el['ai-summary-links'].appendChild(a);
+      }
+      el['ai-summary-result'].classList.remove('hidden');
+      showToast('AI議事録を作成・保存しました！');
+      if (Array.isArray(res.warnings) && res.warnings.length > 0) {
+        showToast(res.warnings.join(' / '), 'warn');
+      }
+    } catch (err) {
+      showToast('AI議事録の作成に失敗しました: ' + err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = prevHtml;
+    }
+  }
+
+  /* =========================================================
+     GAS API 通信（CORSプリフライト回避のため text/plain 送信）
+  ========================================================== */
+  async function postToGas(payload, overrideGasUrl, overrideToken) {
+    const gasUrl = (overrideGasUrl !== undefined ? overrideGasUrl : state.settings.gasUrl).trim();
+    const apiToken = (overrideToken !== undefined ? overrideToken : state.settings.apiToken).trim();
+
+    if (!gasUrl) {
+      throw new Error('GAS WebアプリURLが設定されていません。');
+    }
+
+    const body = JSON.stringify({
+      ...payload,
+      token: apiToken,
+    });
+
+    const response = await fetch(gasUrl, {
+      method: 'POST',
+      mode: 'cors',
+      redirect: 'follow',
+      headers: {
+        // application/json だと CORS preflight (OPTIONS) が飛び GAS でエラーになるため text/plain を使用
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body,
+    });
+
+    const text = await response.text();
+    let json;
+    try {
+      json = JSON.parse(text);
+    } catch (_) {
+      throw new Error('GASからの応答がJSON形式ではありません。デプロイ設定（アクセスできるユーザー: 全員）を確認してください。');
+    }
+
+    if (!json.ok) {
+      throw new Error(json.error || 'GAS処理でエラーが返却されました。');
+    }
+    return json;
+  }
+
+  /* =========================================================
+     設定モーダル操作
+  ========================================================== */
+  function openSettingsModal() {
+    el['setting-gas-url'].value = state.settings.gasUrl;
+    el['setting-api-token'].value = state.settings.apiToken;
+    el['setting-include-gas-in-invite'].checked = Boolean(state.settings.includeGasInInvite);
+    el['setting-turn-url'].value = state.settings.turnUrl;
+    el['setting-turn-user'].value = state.settings.turnUser;
+    el['setting-turn-pass'].value = state.settings.turnPass;
+    el['setting-peer-host'].value = state.settings.peerHost;
+    el['setting-peer-port'].value = state.settings.peerPort;
+    el['gas-test-result'].classList.add('hidden');
+    openModal('settings-modal');
+  }
+
+  function saveSettingsFromModal() {
+    state.settings.gasUrl = el['setting-gas-url'].value.trim();
+    state.settings.apiToken = el['setting-api-token'].value.trim();
+    state.settings.includeGasInInvite = el['setting-include-gas-in-invite'].checked;
+    state.settings.turnUrl = el['setting-turn-url'].value.trim();
+    state.settings.turnUser = el['setting-turn-user'].value.trim();
+    state.settings.turnPass = el['setting-turn-pass'].value.trim();
+    state.settings.peerHost = el['setting-peer-host'].value.trim();
+    state.settings.peerPort = el['setting-peer-port'].value.trim();
+
+    saveSettingsToStorage();
+    closeModal('settings-modal');
+    showToast('設定を保存しました');
+  }
+
+  function resetSettings() {
+    if (!window.confirm('この端末に保存されたGAS URLや接続設定をすべて初期化しますか？')) return;
+    state.settings = { ...DEFAULT_SETTINGS };
+    saveSettingsToStorage();
+    openSettingsModal();
+    showToast('設定を初期化しました', 'warn');
+  }
+
+  async function testGasConnection() {
+    const gasUrl = el['setting-gas-url'].value.trim();
+    const apiToken = el['setting-api-token'].value.trim();
+    const box = el['gas-test-result'];
+
+    if (!gasUrl) {
+      box.className = 'test-result ng';
+      box.textContent = 'GAS WebアプリURLを入力してください。';
+      box.classList.remove('hidden');
+      return;
+    }
+
+    el['btn-test-gas'].disabled = true;
+    box.className = 'test-result';
+    box.textContent = '接続テスト中...';
+    box.classList.remove('hidden');
+
+    try {
+      const res = await postToGas({ action: 'test_connection' }, gasUrl, apiToken);
+      const c = res.checks || {};
+      const lines = [
+        res.message || '接続成功',
+        '・Google Drive : ' + (c.drive ? c.drive.message : '-'),
+        '・スプレッドシート: ' + (c.spreadsheet ? c.spreadsheet.message : '-'),
+        '・Notion       : ' + (c.notion ? c.notion.message : '-'),
+        '・Gemini AI    : ' + (c.gemini ? c.gemini.message : '-'),
+      ];
+      box.className = 'test-result ' + (res.ok ? 'ok' : 'ng');
+      box.textContent = lines.join('\n');
+    } catch (err) {
+      box.className = 'test-result ng';
+      box.textContent = '接続失敗: ' + err.message;
+    } finally {
+      el['btn-test-gas'].disabled = false;
+    }
+  }
+
+  /* =========================================================
+     イベントバインド
+  ========================================================== */
+  function bindEvents() {
+    // 招待カードからの即参加
+    el['btn-join-invited'].addEventListener('click', () => {
+      const params = new URLSearchParams(window.location.search);
+      const roomId = (params.get('room') || '').trim();
+      const siteName = (params.get('site') || '未指定現場').trim();
+      const userName = el['invite-user-name'].value.trim() || '山田太郎';
+      if (!roomId) {
+        showToast('招待ルーム番号が不正です。', 'error');
+        return;
+      }
+      startSession('guest', roomId, siteName, userName);
+    });
+
+    el['btn-cancel-invite'].addEventListener('click', () => {
+      el['invite-card'].classList.add('hidden');
+      el['normal-lobby-card'].classList.remove('hidden');
+    });
+
+    // ルーム作成（現場側）
+    el['btn-create-room'].addEventListener('click', () => {
+      const siteName = el['input-site-name'].value.trim() || '未指定現場';
+      const userName = el['input-user-name'].value.trim() || '山田太郎';
+      const roomId = generateRoomId();
+      startSession('host', roomId, siteName, userName);
+    });
+
+    // ルーム参加（事務所・監督員側）
+    el['btn-join-room'].addEventListener('click', () => {
+      const roomId = el['input-room-id'].value.trim();
+      if (!roomId) {
+        showToast('現場から届いたルーム番号を入力してください。', 'warn');
+        el['input-room-id'].focus();
+        return;
+      }
+      const siteName = el['input-site-name'].value.trim() || '未指定現場';
+      const userName = el['input-user-name'].value.trim() || '山田太郎';
+      startSession('guest', roomId, siteName, userName);
+    });
+
+    // 通話上部アクション
+    el['btn-copy-invite'].addEventListener('click', copyInviteUrl);
+    el['btn-waiting-copy'].addEventListener('click', copyInviteUrl);
+    el['btn-share-invite'].addEventListener('click', shareInviteUrl);
+    el['btn-waiting-share'].addEventListener('click', shareInviteUrl);
+    el['btn-dismiss-waiting'].addEventListener('click', () => {
+      el['waiting-overlay'].classList.add('hidden');
+    });
+
+    // 映像入替 & 指差しCanvas
+    el['pip-container'].addEventListener('click', swapMainAndPip);
+    el['pip-container'].addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        swapMainAndPip();
+      }
+    });
+    el['pointer-canvas'].addEventListener('pointerdown', handleCanvasPointerDown);
+
+    // 下部コントロールバー
+    el['btn-toggle-pointer'].addEventListener('click', togglePointerMode);
+    el['btn-capture'].addEventListener('click', openSnapshotCapture);
+    el['btn-switch-camera'].addEventListener('click', switchCamera);
+    el['btn-toggle-mic'].addEventListener('click', toggleMic);
+    el['btn-toggle-speaker'].addEventListener('click', toggleSpeaker);
+    el['btn-end-call'].addEventListener('click', endCall);
+
+    // 音声メモ・記録モーダル
+    el['btn-open-minutes'].addEventListener('click', () => {
+      switchMinutesTab('tab-minutes');
+      openModal('minutes-modal');
+    });
+    el['btn-open-history'].addEventListener('click', () => {
+      switchMinutesTab('tab-history');
+      openModal('minutes-modal');
+    });
+
+    // スナップショットモーダル
+    el['chk-burn-pointer'].addEventListener('change', renderSnapshotPreview);
+    el['category-chips'].addEventListener('click', (ev) => {
+      const chip = ev.target.closest('.chip');
+      if (!chip) return;
+      el['category-chips'].querySelectorAll('.chip').forEach((c) => c.classList.remove('active'));
+      chip.classList.add('active');
+      state.selectedCategory = chip.dataset.category || '現場確認';
+    });
+    el['btn-download-local'].addEventListener('click', downloadSnapshotLocal);
+    el['btn-upload-snapshot'].addEventListener('click', uploadSnapshotToGas);
+
+    // 音声文字起こし・AI議事録
+    el['btn-toggle-speech'].addEventListener('click', toggleSpeechRecognition);
+    el['btn-generate-summary'].addEventListener('click', generateAiSummary);
+    el['btn-copy-summary'].addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(el['ai-summary-text'].textContent || '');
+        showToast('AI議事録をコピーしました');
+      } catch (_) {
+        showToast('コピーに失敗しました', 'error');
+      }
+    });
+
+    // タブ切替
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        switchMinutesTab(btn.dataset.tab);
+      });
+    });
+
+    // 設定モーダル
+    el['btn-open-settings-lobby'].addEventListener('click', openSettingsModal);
+    el['btn-open-settings-call'].addEventListener('click', openSettingsModal);
+    el['btn-save-settings'].addEventListener('click', saveSettingsFromModal);
+    el['btn-reset-settings'].addEventListener('click', resetSettings);
+    el['btn-test-gas'].addEventListener('click', testGasConnection);
+
+    // モーダル閉じるボタン＆背景クリック
+    document.querySelectorAll('[data-close-modal]').forEach((btn) => {
+      btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
+    });
+    document.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
+      backdrop.addEventListener('click', (ev) => {
+        if (ev.target === backdrop) {
+          backdrop.classList.add('hidden');
+        }
+      });
+    });
+
+    // ページ離脱時にメディア解放
+    window.addEventListener('beforeunload', () => {
+      cleanupSession();
+    });
+  }
+
+  function switchMinutesTab(tabId) {
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tab === tabId);
+    });
+    document.querySelectorAll('.tab-panel').forEach((panel) => {
+      panel.classList.toggle('hidden', panel.id !== tabId);
+    });
+  }
+
+  /* =========================================================
+     起動エントリーポイント
+  ========================================================== */
+  document.addEventListener('DOMContentLoaded', () => {
+    cacheElements();
+    loadSettings();
+    updateSettingsBadge();
+    applyUrlParameters();
+    bindEvents();
+  });
+})();

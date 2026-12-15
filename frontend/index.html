@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>遠隔臨場アシスト | 建設現場リモート確認・証跡保存</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="stylesheet" href="./style.css">
+  <!-- PeerJS (WebRTC P2P通話・DataChannel) -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <!-- トースト通知エリア -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- =========================================================
+       1. 入室（ロビー）画面
+  ========================================================== -->
+  <main id="lobby-view" class="lobby-view">
+    <header class="lobby-header">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">🏗️</span>
+        <div>
+          <h1 class="brand-title">遠隔臨場アシスト</h1>
+          <p class="brand-sub">ビデオ通話・リモート指差し・証拠写真自動保存</p>
+        </div>
+      </div>
+      <button type="button" id="btn-open-settings-lobby" class="btn btn-outline btn-settings">
+        <span>⚙️</span>
+        <span>保存先設定</span>
+        <span id="settings-badge-lobby" class="badge-dot hidden" title="GAS保存先が未設定です"></span>
+      </button>
+    </header>
+
+    <section class="lobby-content">
+      <!-- 招待リンクからの自動参加カード（URLに ?room=... がある場合に表示） -->
+      <div id="invite-card" class="card card-highlight hidden">
+        <div class="card-badge">招待リンクで開きました</div>
+        <h2 class="card-title">遠隔臨場に参加する</h2>
+        <p class="invite-info">
+          現場名: <strong id="invite-site-label">未指定現場</strong><br>
+          ルーム番号: <code id="invite-room-label"></code>
+        </p>
+
+        <div class="form-group">
+          <label for="invite-user-name" class="form-label">あなたのお名前（必須）</label>
+          <input
+            type="text"
+            id="invite-user-name"
+            class="form-input form-input-lg"
+            placeholder="例：山田太郎（監督員）"
+            autocomplete="name"
+          >
+        </div>
+
+        <button type="button" id="btn-join-invited" class="btn btn-primary btn-xl btn-block">
+          <span>📹</span>
+          <span>今すぐ通話に参加する</span>
+        </button>
+
+        <button type="button" id="btn-cancel-invite" class="btn btn-text btn-block">
+          別のルームを作成する・番号を入力し直す
+        </button>
+      </div>
+
+      <!-- 通常入室カード -->
+      <div id="normal-lobby-card" class="card">
+        <h2 class="card-title">臨場を開始する</h2>
+
+        <div class="form-group">
+          <label for="input-site-name" class="form-label">現場名・確認箇所</label>
+          <input
+            type="text"
+            id="input-site-name"
+            class="form-input form-input-lg"
+            placeholder="例：〇〇新築工事 2階配筋検査"
+          >
+        </div>
+
+        <div class="form-group">
+          <label for="input-user-name" class="form-label">あなたのお名前</label>
+          <input
+            type="text"
+            id="input-user-name"
+            class="form-input form-input-lg"
+            placeholder="例：山田太郎"
+            autocomplete="name"
+          >
+        </div>
+
+        <div class="action-grid">
+          <!-- 現場側（ホスト） -->
+          <div class="role-box role-host">
+            <div class="role-header">
+              <span class="role-emoji">📱</span>
+              <div>
+                <h3>現場側（カメラを映す）</h3>
+                <p>ルームを作成し、招待URLを監督員・事務所へ送ります。</p>
+              </div>
+            </div>
+            <button type="button" id="btn-create-room" class="btn btn-primary btn-xl btn-block">
+              <span>🎬</span>
+              <span>ルームを作成する</span>
+            </button>
+          </div>
+
+          <!-- 事務所・監督員側（ゲスト） -->
+          <div class="role-box role-guest">
+            <div class="role-header">
+              <span class="role-emoji">💻</span>
+              <div>
+                <h3>事務所・監督員側（確認・指差し）</h3>
+                <p>現場から届いたルーム番号を入力して参加します。</p>
+              </div>
+            </div>
+            <div class="join-inline">
+              <input
+                type="text"
+                id="input-room-id"
+                class="form-input form-input-lg"
+                placeholder="ルーム番号（例：rinjo-xxxx）"
+                autocomplete="off"
+                autocapitalize="none"
+              >
+              <button type="button" id="btn-join-room" class="btn btn-accent btn-xl">
+                <span>🚪</span>
+                <span>参加する</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="guide-box">
+          <h3>使い方のポイント</h3>
+          <ul>
+            <li>初回のみブラウザから「カメラ・マイクの許可」が出ます。「許可」を押してください。</li>
+            <li>証拠写真のGoogle Drive・Notion自動保存を使うには、右上の「⚙️ 保存先設定」でGAS URLを登録します（未設定でも通話・端末保存は可能です）。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- =========================================================
+       2. ビデオ通話・リモート指差し画面
+  ========================================================== -->
+  <section id="call-view" class="call-view hidden" aria-label="遠隔臨場通話画面">
+    <!-- 上部ステータスバー -->
+    <header class="call-topbar">
+      <div class="topbar-left">
+        <span id="connection-badge" class="status-badge status-waiting">
+          <span class="status-dot"></span>
+          <span id="connection-text">待機中</span>
+        </span>
+        <div class="topbar-meta">
+          <div id="topbar-site-name" class="topbar-site">現場名</div>
+          <div class="topbar-room">ルーム: <span id="topbar-room-id">-</span></div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" id="btn-copy-invite" class="btn btn-sm btn-secondary">
+          <span>🔗</span>
+          <span class="hide-xs">招待URLコピー</span>
+        </button>
+        <button type="button" id="btn-share-invite" class="btn btn-sm btn-secondary hidden">
+          <span>📤</span>
+          <span class="hide-xs">共有</span>
+        </button>
+        <button type="button" id="btn-open-history" class="btn btn-sm btn-secondary">
+          <span>🗂️</span>
+          <span>記録 (<span id="snapshot-count">0</span>)</span>
+        </button>
+        <button type="button" id="btn-open-settings-call" class="btn btn-sm btn-outline" title="保存先設定">
+          <span>⚙️</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- メイン映像＋指差しCanvas領域 -->
+    <div id="stage-wrapper" class="stage-wrapper">
+      <video id="main-video" class="main-video" autoplay playsinline></video>
+      <canvas id="pointer-canvas" class="pointer-canvas"></canvas>
+
+      <!-- 映像ラベル -->
+      <div id="main-video-label" class="video-label">現場カメラ映像</div>
+
+      <!-- 指差しガイドバナー -->
+      <div id="pointer-hint-banner" class="pointer-hint-banner hidden">
+        👆 画面をタップ・クリックすると、相手の画面に赤い矢印が表示されます
+      </div>
+
+      <!-- 現場側待機オーバーレイ（相手接続前） -->
+      <div id="waiting-overlay" class="waiting-overlay hidden">
+        <div class="waiting-card">
+          <div class="waiting-spinner" aria-hidden="true"></div>
+          <h3>相手の参加を待っています</h3>
+          <p>下のボタンで招待URLをコピーし、LINEやメールで監督員・事務所へ送ってください。</p>
+          <div class="waiting-room-code">
+            ルーム番号: <strong id="waiting-room-id">-</strong>
+          </div>
+          <div class="waiting-buttons">
+            <button type="button" id="btn-waiting-copy" class="btn btn-primary btn-lg">
+              <span>📋</span>
+              <span>招待URLをコピー</span>
+            </button>
+            <button type="button" id="btn-waiting-share" class="btn btn-accent btn-lg hidden">
+              <span>📤</span>
+              <span>LINE・メールで送る</span>
+            </button>
+          </div>
+          <button type="button" id="btn-dismiss-waiting" class="btn btn-text">
+            この案内を閉じてカメラ映像を確認する
+          </button>
+        </div>
+      </div>
+
+      <!-- サブ映像（PiP：タップでメインと大小入替） -->
+      <div id="pip-container" class="pip-container" role="button" tabindex="0" title="タップしてメイン映像と入れ替え">
+        <video id="pip-video" class="pip-video" autoplay playsinline muted></video>
+        <div id="pip-label" class="pip-label">相手映像</div>
+        <div class="pip-swap-hint">⇄ 入替</div>
+      </div>
+    </div>
+
+    <!-- 下部操作バー（現場で迷わない大きな日本語ボタン） -->
+    <footer class="call-controls">
+      <button type="button" id="btn-toggle-pointer" class="ctrl-btn ctrl-pointer" aria-pressed="true">
+        <span class="ctrl-icon">👉</span>
+        <span class="ctrl-label">ここを指差す</span>
+      </button>
+
+      <button type="button" id="btn-capture" class="ctrl-btn ctrl-capture">
+        <span class="ctrl-icon">📷</span>
+        <span class="ctrl-label">証拠写真を保存</span>
+      </button>
+
+      <button type="button" id="btn-switch-camera" class="ctrl-btn">
+        <span class="ctrl-icon">🔄</span>
+        <span class="ctrl-label">カメラ切替</span>
+      </button>
+
+      <button type="button" id="btn-toggle-mic" class="ctrl-btn" aria-pressed="false">
+        <span class="ctrl-icon" id="mic-icon">🎤</span>
+        <span class="ctrl-label" id="mic-label">マイク ON</span>
+      </button>
+
+      <button type="button" id="btn-toggle-speaker" class="ctrl-btn">
+        <span class="ctrl-icon" id="speaker-icon">🔊</span>
+        <span class="ctrl-label" id="speaker-label">音声 ON</span>
+      </button>
+
+      <button type="button" id="btn-open-minutes" class="ctrl-btn">
+        <span class="ctrl-icon">📝</span>
+        <span class="ctrl-label">音声メモ</span>
+        <span id="rec-dot" class="rec-dot hidden"></span>
+      </button>
+
+      <button type="button" id="btn-end-call" class="ctrl-btn ctrl-danger">
+        <span class="ctrl-icon">📞</span>
+        <span class="ctrl-label">通話終了</span>
+      </button>
+    </footer>
+  </section>
+
+  <!-- =========================================================
+       3. 証拠写真コメント・保存モーダル
+  ========================================================== -->
+  <div id="snapshot-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="snapshot-modal-title">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h2 id="snapshot-modal-title">📷 証拠写真の確認・保存</h2>
+        <button type="button" class="btn-icon-close" data-close-modal="snapshot-modal" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="snapshot-preview-wrap">
+          <img id="snapshot-preview-img" class="snapshot-preview-img" alt="撮影プレビュー">
+        </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="chk-burn-pointer" checked>
+          <span>画面の指差し矢印・マーカーを写真に焼き込む</span>
+        </label>
+
+        <div class="form-group">
+          <span class="form-label">種別（タップで選択）</span>
+          <div id="category-chips" class="chip-group">
+            <button type="button" class="chip active" data-category="現場確認">現場確認</button>
+            <button type="button" class="chip" data-category="配筋確認OK">配筋確認OK</button>
+            <button type="button" class="chip" data-category="是正指示">是正指示</button>
+            <button type="button" class="chip" data-category="納まり確認">納まり確認</button>
+            <button type="button" class="chip" data-category="寸法確認">寸法確認</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="snapshot-comment" class="form-label">コメント・指示内容（任意）</label>
+          <textarea
+            id="snapshot-comment"
+            class="form-textarea"
+            rows="3"
+            placeholder="例：D13鉄筋のピッチ・かぶり厚さOK。西側コーナー部の結束を追加すること。"
+          ></textarea>
+        </div>
+
+        <div id="snapshot-gas-warning" class="alert-box alert-warn hidden">
+          GAS保存先URLが未設定のため、クラウド保存はできません。「端末に保存」を使うか、設定画面からGAS URLを登録してください。
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-download-local" class="btn btn-secondary btn-lg">
+          <span>⬇️</span>
+          <span>端末に保存</span>
+        </button>
+        <button type="button" id="btn-upload-snapshot" class="btn btn-primary btn-lg">
+          <span>☁️</span>
+          <span>クラウドに保存する</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       4. 音声メモ・AI議事録・撮影履歴モーダル
+  ========================================================== -->
+  <div id="minutes-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="minutes-modal-title">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h2 id="minutes-modal-title">📝 音声メモ・AI議事録 ＆ 撮影履歴</h2>
+        <button type="button" class="btn-icon-close" data-close-modal="minutes-modal" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-tabs">
+        <button type="button" class="tab-btn active" data-tab="tab-minutes">音声メモ・AI要約</button>
+        <button type="button" class="tab-btn" data-tab="tab-history">保存済み写真 (<span id="history-tab-count">0</span>)</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- タブ1: 音声メモ・AI要約 -->
+        <div id="tab-minutes" class="tab-panel">
+          <div class="speech-toolbar">
+            <button type="button" id="btn-toggle-speech" class="btn btn-accent btn-lg">
+              <span id="speech-btn-icon">🎙️</span>
+              <span id="speech-btn-label">音声文字起こしを開始</span>
+            </button>
+            <span id="speech-status" class="speech-status">停止中</span>
+          </div>
+
+          <div class="form-group">
+            <label for="transcript-textarea" class="form-label">通話メモ・文字起こしログ（手動追記・編集できます）</label>
+            <textarea
+              id="transcript-textarea"
+              class="form-textarea"
+              rows="7"
+              placeholder="「音声文字起こしを開始」を押すと発言が自動で記録されます。手入力でメモを追加することもできます。"
+            ></textarea>
+          </div>
+
+          <div class="minutes-actions">
+            <button type="button" id="btn-generate-summary" class="btn btn-primary btn-lg btn-block">
+              <span>✨</span>
+              <span>AI議事録を作成してクラウド保存する</span>
+            </button>
+          </div>
+
+          <div id="ai-summary-result" class="ai-summary-box hidden">
+            <div class="ai-summary-header">
+              <strong>生成されたAI議事録・立会結果要約</strong>
+              <button type="button" id="btn-copy-summary" class="btn btn-sm btn-secondary">📋 コピー</button>
+            </div>
+            <pre id="ai-summary-text" class="ai-summary-text"></pre>
+            <div id="ai-summary-links" class="ai-summary-links"></div>
+          </div>
+        </div>
+
+        <!-- タブ2: 保存済み写真一覧 -->
+        <div id="tab-history" class="tab-panel hidden">
+          <div id="history-empty" class="empty-state">
+            まだこの通話で保存された証拠写真はありません。
+          </div>
+          <ul id="history-list" class="history-list"></ul>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary btn-lg" data-close-modal="minutes-modal">閉じる</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       5. 保存先・接続設定モーダル（秘密情報はlocalStorage管理）
+  ========================================================== -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h2 id="settings-modal-title">⚙️ 保存先・接続設定</h2>
+        <button type="button" class="btn-icon-close" data-close-modal="settings-modal" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="settings-desc">
+          設定はこの端末のブラウザ（localStorage）にのみ保存され、ソースコードには書き込まれません。
+        </p>
+
+        <div class="form-group">
+          <label for="setting-gas-url" class="form-label">GAS Webアプリ URL（/exec）</label>
+          <input
+            type="url"
+            id="setting-gas-url"
+            class="form-input"
+            placeholder="https://script.google.com/macros/s/xxxxx/exec"
+            autocomplete="off"
+          >
+        </div>
+
+        <div class="form-group">
+          <label for="setting-api-token" class="form-label">APIパスコード（GAS側 API_ACCESS_TOKEN と一致させる）</label>
+          <input
+            type="password"
+            id="setting-api-token"
+            class="form-input"
+            placeholder="未設定の場合は空欄"
+            autocomplete="off"
+          >
+        </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="setting-include-gas-in-invite">
+          <span>招待URLにGAS URLを含める（ゲスト側の初期設定を省く場合のみON・パスコードは含まれません）</span>
+        </label>
+
+        <div class="test-conn-row">
+          <button type="button" id="btn-test-gas" class="btn btn-secondary">
+            <span>🔍</span>
+            <span>GAS接続テストを実行</span>
+          </button>
+          <div id="gas-test-result" class="test-result hidden"></div>
+        </div>
+
+        <!-- 高度なWebRTC設定（TURN / 自前PeerServer） -->
+        <details class="advanced-details">
+          <summary>高度な通話設定（TURNサーバー / 自前PeerServer）</summary>
+          <div class="advanced-body">
+            <p class="settings-hint">
+              通常は空欄のまま無料STUN＋PeerJSクラウドで動作します。社内ファイアウォール等で映像が繋がらない場合のみTURNサーバー情報を入力してください。
+            </p>
+            <div class="form-group">
+              <label for="setting-turn-url" class="form-label">TURN サーバーURL（任意）</label>
+              <input type="text" id="setting-turn-url" class="form-input" placeholder="turn:example.com:3478">
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="setting-turn-user" class="form-label">TURN ユーザー名</label>
+                <input type="text" id="setting-turn-user" class="form-input" autocomplete="off">
+              </div>
+              <div class="form-group">
+                <label for="setting-turn-pass" class="form-label">TURN パスワード</label>
+                <input type="password" id="setting-turn-pass" class="form-input" autocomplete="off">
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="setting-peer-host" class="form-label">カスタム PeerServer ホスト（任意）</label>
+                <input type="text" id="setting-peer-host" class="form-input" placeholder="空欄時は公式無料サーバー">
+              </div>
+              <div class="form-group">
+                <label for="setting-peer-port" class="form-label">PeerServer ポート（任意）</label>
+                <input type="number" id="setting-peer-port" class="form-input" placeholder="443">
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <button type="button" id="btn-reset-settings" class="btn btn-text-danger">設定を初期化</button>
+        <div class="modal-footer-right">
+          <button type="button" class="btn btn-secondary btn-lg" data-close-modal="settings-modal">キャンセル</button>
+          <button type="button" id="btn-save-settings" class="btn btn-primary btn-lg">設定を保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
