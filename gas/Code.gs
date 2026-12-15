@@ -9,6 +9,8 @@
  * - SPREADSHEET_ID       : [任意] 臨場記録・議事録を保存するスプレッドシートID
  * - NOTION_TOKEN         : [任意] Notion Integration Token
  * - NOTION_DATABASE_ID   : [任意] 臨場記録を保存するNotionデータベースID
+ * - SITE_DATABASE_ID     : [任意] 「現場」リレーション自動紐づけ用の現場_DB ID
+ * - EMPLOYEE_DATABASE_ID : [任意] 「担当者」リレーション自動紐づけ用の社員_DB ID
  * - GEMINI_API_KEY       : [任意] AI議事録要約用のGemini APIキー
  * - GEMINI_MODEL         : [任意] 使用するGeminiモデル名（例: gemini-2.5-flash）
  */
@@ -29,6 +31,8 @@ function getConfig_() {
     spreadsheetId: (props.getProperty('SPREADSHEET_ID') || '').trim(),
     notionToken: (props.getProperty('NOTION_TOKEN') || '').trim(),
     notionDatabaseId: (props.getProperty('NOTION_DATABASE_ID') || '').trim(),
+    siteDatabaseId: (props.getProperty('SITE_DATABASE_ID') || '').trim(),
+    employeeDatabaseId: (props.getProperty('EMPLOYEE_DATABASE_ID') || '').trim(),
     geminiApiKey: (props.getProperty('GEMINI_API_KEY') || '').trim(),
     geminiModel: (props.getProperty('GEMINI_MODEL') || '').trim(),
   };
@@ -178,9 +182,20 @@ function handleTestConnection_(config) {
 
   if (config.notionToken && config.notionDatabaseId) {
     try {
-      const db = fetchNotionDatabase_(config);
+      const db = fetchNotionDatabase_(config, config.notionDatabaseId);
       const dbTitle = (db.title || []).map(function (t) { return t.plain_text; }).join('') || '名称未設定DB';
-      checks.notion = { ok: true, message: '接続OK（DB名: ' + dbTitle + '）' };
+      let extra = '';
+      if (config.siteDatabaseId) {
+        const siteDb = fetchNotionDatabase_(config, config.siteDatabaseId);
+        const siteTitle = (siteDb.title || []).map(function (t) { return t.plain_text; }).join('') || '現場_DB';
+        extra += ' / 現場紐づけ: ' + siteTitle;
+      }
+      if (config.employeeDatabaseId) {
+        const empDb = fetchNotionDatabase_(config, config.employeeDatabaseId);
+        const empTitle = (empDb.title || []).map(function (t) { return t.plain_text; }).join('') || '社員_DB';
+        extra += ' / 担当者紐づけ: ' + empTitle;
+      }
+      checks.notion = { ok: true, message: '接続OK（DB名: ' + dbTitle + extra + '）' };
     } catch (err) {
       checks.notion = { ok: false, message: 'Notion接続エラー: ' + err.message };
     }
@@ -539,8 +554,9 @@ function appendMinutesToSheet_(spreadsheetId, rowValues) {
 /**
  * Notion DBスキーマ取得
  */
-function fetchNotionDatabase_(config) {
-  const url = 'https://api.notion.com/v1/databases/' + encodeURIComponent(config.notionDatabaseId);
+function fetchNotionDatabase_(config, databaseId) {
+  const targetId = databaseId || config.notionDatabaseId;
+  const url = 'https://api.notion.com/v1/databases/' + encodeURIComponent(targetId);
   const res = UrlFetchApp.fetch(url, {
     method: 'get',
     headers: {
@@ -555,6 +571,90 @@ function fetchNotionDatabase_(config) {
     throw new Error('HTTP ' + code + ': ' + text.slice(0, 250));
   }
   return JSON.parse(text);
+}
+
+/**
+ * Notion DBクエリ共通ヘルパー
+ */
+function queryNotionDatabase_(config, databaseId, filterObj, pageSize) {
+  const url = 'https://api.notion.com/v1/databases/' + encodeURIComponent(databaseId) + '/query';
+  const payload = { page_size: pageSize || 10 };
+  if (filterObj) {
+    payload.filter = filterObj;
+  }
+  const res = UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      Authorization: 'Bearer ' + config.notionToken,
+      'Notion-Version': NOTION_API_VERSION,
+    },
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true,
+  });
+  const code = res.getResponseCode();
+  const text = res.getContentText();
+  if (code < 200 || code >= 300) {
+    throw new Error('Query HTTP ' + code + ': ' + text.slice(0, 250));
+  }
+  return JSON.parse(text).results || [];
+}
+
+/**
+ * 現場名から 現場_DB のページIDを自動検索
+ */
+function findNotionSitePageId_(config, siteName) {
+  if (!config.siteDatabaseId || !siteName || siteName === '未指定現場') {
+    return null;
+  }
+  try {
+    const keyword = String(siteName).trim();
+    const results = queryNotionDatabase_(config, config.siteDatabaseId, {
+      or: [
+        { property: '工事名', title: { contains: keyword } },
+        { property: '略称', rich_text: { contains: keyword } },
+        { property: '工事番号', rich_text: { equals: keyword } },
+      ],
+    }, 5);
+    return results.length > 0 ? results[0].id : null;
+  } catch (err) {
+    console.warn('現場_DB検索をスキップしました:', err.message);
+    return null;
+  }
+}
+
+/**
+ * 撮影者名・参加者名から 社員_DB のページID配列を自動検索
+ */
+function findNotionEmployeePageIds_(config, nameInput) {
+  if (!config.employeeDatabaseId || !nameInput) {
+    return [];
+  }
+  const names = String(nameInput)
+    .split(/[/／,、]/)
+    .map(function (s) {
+      return s.replace(/[（(][^）)]*[）)]/g, '').trim();
+    })
+    .filter(function (s) { return Boolean(s); });
+
+  const matchedIds = [];
+  names.forEach(function (name) {
+    try {
+      const compact = name.replace(/\s+/g, '');
+      const results = queryNotionDatabase_(config, config.employeeDatabaseId, {
+        or: [
+          { property: '氏名', title: { contains: name } },
+          { property: '氏名', title: { contains: compact } },
+        ],
+      }, 5);
+      if (results.length > 0 && matchedIds.indexOf(results[0].id) === -1) {
+        matchedIds.push(results[0].id);
+      }
+    } catch (err) {
+      console.warn('社員_DB検索をスキップしました (' + name + '):', err.message);
+    }
+  });
+  return matchedIds;
 }
 
 /**
@@ -577,11 +677,23 @@ function buildAdaptiveNotionProperties_(dbMeta, titleValue, fields) {
     };
   }
 
+  // リレーション列（現場 -> 現場_DB、担当者 -> 社員_DB）
+  if (fields.sitePageId && dbProps['現場'] && dbProps['現場'].type === 'relation') {
+    result['現場'] = {
+      relation: [{ id: fields.sitePageId }],
+    };
+  }
+  if (Array.isArray(fields.employeePageIds) && fields.employeePageIds.length > 0 && dbProps['担当者'] && dbProps['担当者'].type === 'relation') {
+    result['担当者'] = {
+      relation: fields.employeePageIds.map(function (id) { return { id: id }; }),
+    };
+  }
+
   // 任意プロパティの候補マッピング（DBに存在する列のみ設定）
   const mappings = [
-    { names: ['現場名', '現場', 'Site'], value: fields.siteName, types: ['rich_text', 'select'] },
+    { names: ['現場名', 'Site'], value: fields.siteName, types: ['rich_text', 'select'] },
     { names: ['記録日時', '日時', '日付', 'Date'], value: fields.timestampIso, types: ['date'] },
-    { names: ['撮影者', '担当者', '参加者', 'Author'], value: fields.authorName, types: ['rich_text', 'select'] },
+    { names: ['撮影者', '参加者', 'Author'], value: fields.authorName, types: ['rich_text', 'select'] },
     { names: ['種別', '区分', 'カテゴリ', 'Category'], value: fields.category, types: ['select', 'rich_text'] },
     { names: ['コメント', 'メモ', '内容', 'Memo'], value: fields.comment, types: ['rich_text'] },
     { names: ['画像URL', '証跡URL', 'Drive URL', 'URL'], value: fields.fileUrl, types: ['url', 'rich_text'] },
@@ -629,12 +741,16 @@ function buildAdaptiveNotionProperties_(dbMeta, titleValue, fields) {
  * Notionへスナップショット証跡ページを作成
  */
 function createNotionSnapshotPage_(config, data) {
-  const dbMeta = fetchNotionDatabase_(config);
+  const dbMeta = fetchNotionDatabase_(config, config.notionDatabaseId);
+  const sitePageId = findNotionSitePageId_(config, data.siteName);
+  const employeePageIds = findNotionEmployeePageIds_(config, data.authorName);
   const titleText = '[' + data.category + '] ' + data.siteName + ' (' + data.timestampStr + ')';
   const properties = buildAdaptiveNotionProperties_(dbMeta, titleText, {
     siteName: data.siteName,
+    sitePageId: sitePageId,
     timestampIso: data.timestampIso,
     authorName: data.authorName + '（' + data.authorRole + '）',
+    employeePageIds: employeePageIds,
     category: data.category,
     comment: data.comment,
     fileUrl: data.fileUrl,
@@ -706,12 +822,16 @@ function createNotionSnapshotPage_(config, data) {
  * NotionへAI議事録ページを作成
  */
 function createNotionMinutesPage_(config, data) {
-  const dbMeta = fetchNotionDatabase_(config);
+  const dbMeta = fetchNotionDatabase_(config, config.notionDatabaseId);
+  const sitePageId = findNotionSitePageId_(config, data.siteName);
+  const employeePageIds = findNotionEmployeePageIds_(config, data.participants);
   const titleText = '[AI議事録] ' + data.siteName + ' (' + data.timestampStr + ')';
   const properties = buildAdaptiveNotionProperties_(dbMeta, titleText, {
     siteName: data.siteName,
+    sitePageId: sitePageId,
     timestampIso: data.timestampIso,
     authorName: data.participants,
+    employeePageIds: employeePageIds,
     category: 'AI議事録',
     comment: data.summary.slice(0, 1500),
     roomId: data.roomId,
