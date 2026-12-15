@@ -384,7 +384,7 @@
     if (isField) {
       visSelect.value = (prevVal === 'all' || prevVal === 'private') ? prevVal : 'person';
     } else {
-      visSelect.value = (prevVal === 'person' || prevVal === 'all' || prevVal === 'private') ? prevVal : 'site';
+      visSelect.value = (prevVal === 'all' || prevVal === 'private') ? prevVal : 'site';
     }
     syncLobbyVisibility();
   }
