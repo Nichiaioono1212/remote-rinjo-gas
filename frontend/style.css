@@ -206,6 +206,10 @@ body {
   border-color: var(--primary);
 }
 
+.input-secret {
+  -webkit-text-security: disc;
+}
+
 .form-row-2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
