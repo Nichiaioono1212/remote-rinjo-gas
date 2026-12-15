@@ -395,18 +395,25 @@
     const targetEl = el['select-target-employee'];
     if (!visSelect || !targetEl) return;
 
+    const currentSide = getSelectedSide('create-side-group', 'field');
     const myId = state.selectedEmployeePageId || '';
     const candidates = Array.isArray(state.todayPatrolEmployeeIds) ? state.todayPatrolEmployeeIds : [];
     const pickedId = candidates.find((id) => id && id !== myId) || candidates[0] || '';
 
-    visSelect.value = 'person';
+    // 現場側の場合は「担当者個人を指定」を自動選択、会社側の場合は現在の選択（この現場の担当者／担当者個人）を尊重
+    if (currentSide === 'field') {
+      visSelect.value = 'person';
+    }
+
     if (pickedId && state.masterEmployees.some((e) => e.id === pickedId)) {
       targetEl.value = pickedId;
       const opt = targetEl.selectedOptions[0];
       state.targetEmpId = pickedId;
       state.targetEmpName = (opt && opt.dataset && opt.dataset.empName) ? opt.dataset.empName : '';
-      showToast('本日の安全パトロール担当者（' + (state.targetEmpName || '選択済み') + '）を自動選択しました');
-    } else {
+      if (visSelect.value === 'person') {
+        showToast('本日の安全パトロール担当者（' + (state.targetEmpName || '選択済み') + '）を自動選択しました');
+      }
+    } else if (visSelect.value === 'person') {
       showToast('安全パトロールモードON（本日の予定担当者が未登録のため相手を選択してください）', 'warn');
     }
     syncLobbyVisibility();
