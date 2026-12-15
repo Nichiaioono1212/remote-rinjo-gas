@@ -1373,7 +1373,10 @@ function syncRinjoAccessMap() {
     throw new Error('FRONTEND_BASE_URL（フロントエンド公開URL）をスクリプトプロパティに設定してください。');
   }
 
-  const gasExecUrl = ScriptApp.getService().getUrl() || '';
+  const rawGasExecUrl = ScriptApp.getService().getUrl() || '';
+  const gasExecUrl = rawGasExecUrl
+    .replace(/^https:\/\/script\.google\.com\/a\/macros\/[^/]+\/s\//, 'https://script.google.com/macros/s/')
+    .replace(/^https:\/\/script\.google\.com\/a\/[^/]+\/macros\/s\//, 'https://script.google.com/macros/s/');
   const baseUrl = config.frontendBaseUrl.replace(/\/+$/, '') + '/';
   const resolvedEmp = resolveDataSourceId_(config, config.employeeDataSourceId);
   const pages = queryAllNotionDataSource_(config, resolvedEmp.dataSourceId, null, 200);

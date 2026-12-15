@@ -217,6 +217,14 @@
     });
   }
 
+  function normalizeGasUrl(url) {
+    const s = String(url || '').trim();
+    if (!s) return '';
+    return s
+      .replace(/^https:\/\/script\.google\.com\/a\/macros\/[^/]+\/s\//, 'https://script.google.com/macros/s/')
+      .replace(/^https:\/\/script\.google\.com\/a\/[^/]+\/macros\/s\//, 'https://script.google.com/macros/s/');
+  }
+
   /* =========================================================
      初期化・設定管理 (localStorage)
   ========================================================== */
@@ -226,6 +234,7 @@
       if (raw) {
         const parsed = JSON.parse(raw);
         state.settings = { ...DEFAULT_SETTINGS, ...parsed };
+        state.settings.gasUrl = normalizeGasUrl(state.settings.gasUrl);
       }
     } catch (err) {
       console.warn('設定読み込みエラー:', err);
@@ -287,7 +296,7 @@
 
     let updated = false;
     if (gasParam && /^https:\/\/script\.google\.com\//.test(gasParam)) {
-      state.settings.gasUrl = gasParam;
+      state.settings.gasUrl = normalizeGasUrl(gasParam);
       updated = true;
     }
     if (empParam && keyParam) {
@@ -2157,7 +2166,7 @@
      GAS API 通信（CORSプリフライト回避のため text/plain 送信）
   ========================================================== */
   async function postToGas(payload, overrideGasUrl, overrideToken) {
-    const gasUrl = (overrideGasUrl !== undefined ? overrideGasUrl : state.settings.gasUrl).trim();
+    const gasUrl = normalizeGasUrl(overrideGasUrl !== undefined ? overrideGasUrl : state.settings.gasUrl);
     const apiToken = (overrideToken !== undefined ? overrideToken : state.settings.apiToken).trim();
 
     if (!gasUrl) {
@@ -2213,7 +2222,9 @@
   }
 
   function saveSettingsFromModal() {
-    state.settings.gasUrl = el['setting-gas-url'].value.trim();
+    const normalizedGasUrl = normalizeGasUrl(el['setting-gas-url'].value);
+    el['setting-gas-url'].value = normalizedGasUrl;
+    state.settings.gasUrl = normalizedGasUrl;
     state.settings.apiToken = el['setting-api-token'].value.trim();
     state.settings.includeGasInInvite = el['setting-include-gas-in-invite'].checked;
     state.settings.turnUrl = el['setting-turn-url'].value.trim();
@@ -2242,7 +2253,8 @@
   }
 
   async function testGasConnection() {
-    const gasUrl = el['setting-gas-url'].value.trim();
+    const gasUrl = normalizeGasUrl(el['setting-gas-url'].value);
+    el['setting-gas-url'].value = gasUrl;
     const apiToken = el['setting-api-token'].value.trim();
     const box = el['gas-test-result'];
 
