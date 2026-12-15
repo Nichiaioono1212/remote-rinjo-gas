@@ -6,6 +6,7 @@
   'use strict';
 
   const STORAGE_KEY = 'remote_rinjo_settings_v1';
+  const THEME_STORAGE_KEY = 'remote_rinjo_theme_v1';
   const POINTER_DURATION_MS = 4000;
   const LAST_POINTER_KEEP_MS = 12000;
   const MAX_CAPTURE_EDGE = 1920;
@@ -108,6 +109,9 @@
       'personal-user-badge',
       'personal-user-name',
       'btn-open-past-records',
+      'btn-toggle-theme',
+      'theme-icon',
+      'theme-label',
       'btn-open-settings-lobby',
       'settings-badge-lobby',
       'waiting-rooms-card',
@@ -255,6 +259,37 @@
     return s
       .replace(/^https:\/\/script\.google\.com\/a\/macros\/[^/]+\/s\//, 'https://script.google.com/macros/s/')
       .replace(/^https:\/\/script\.google\.com\/a\/[^/]+\/macros\/s\//, 'https://script.google.com/macros/s/');
+  }
+
+  function applyTheme(theme) {
+    const t = theme === 'light' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = t;
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, t);
+    } catch (_) {}
+    if (el['theme-icon']) {
+      el['theme-icon'].textContent = t === 'light' ? '🌙' : '☀️';
+    }
+    if (el['theme-label']) {
+      el['theme-label'].textContent = t === 'light' ? 'ダーク' : 'ライト';
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', t === 'light' ? '#f1f5f9' : '#0f172a');
+    }
+  }
+
+  function toggleTheme() {
+    const cur = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+    applyTheme(cur === 'light' ? 'dark' : 'light');
+  }
+
+  function initTheme() {
+    let saved = '';
+    try {
+      saved = localStorage.getItem(THEME_STORAGE_KEY) || '';
+    } catch (_) {}
+    applyTheme(saved === 'light' ? 'light' : 'dark');
   }
 
   /* =========================================================
@@ -2945,6 +2980,7 @@
     bindSideToggleGroup('join-side-group');
 
     el['btn-open-past-records'].addEventListener('click', openPastRecordsModal);
+    el['btn-toggle-theme'].addEventListener('click', toggleTheme);
     el['btn-reload-past-records'].addEventListener('click', () => loadPastRecords(true));
     el['past-records-filter-group'].addEventListener('click', (ev) => {
       const chip = ev.target.closest('.chip');
@@ -3267,6 +3303,7 @@
   ========================================================== */
   document.addEventListener('DOMContentLoaded', () => {
     cacheElements();
+    initTheme();
     loadSettings();
     updateSettingsBadge();
     applyUrlParameters();
