@@ -6,9 +6,10 @@
   'use strict';
 
   const STORAGE_KEY = 'remote_rinjo_settings_v1';
-  const POINTER_DURATION_MS = 4200;
+  const POINTER_DURATION_MS = 4000;
   const LAST_POINTER_KEEP_MS = 12000;
   const MAX_CAPTURE_EDGE = 1920;
+  const RELAY_CHUNK_SIZE = 32768;
 
   const DEFAULT_SETTINGS = {
     gasUrl: '',
@@ -21,6 +22,9 @@
     peerPort: '',
     lastUserName: '',
     lastSiteName: '',
+    pointerShape: 'arrow', // 'arrow' | 'circle' | 'pin'
+    pointerColor: '#ef4444',
+    pointerDurationMs: 4000, // 4000 | 10000 | 0(手動消去まで残す)
   };
 
   const state = {
@@ -44,10 +48,22 @@
     currentAudioOutputIndex: 0,
     mainSource: 'local', // 'local' | 'remote'
     isPointerMode: true,
+    isFullscreenUi: false,
     pointers: [],
     lastPointer: null,
     pointerAnimId: null,
     audioCtx: null,
+    // 映像回転パイプライン
+    rotationDeg: 0,
+    rawLocalVideoTrack: null,
+    rotatedVideoTrack: null,
+    rotationVideo: null,
+    rotationCanvas: null,
+    rotationTimerId: null,
+    // ホスト経由クラウド保存（ゲスト設定不要リレー）
+    peerCanRelaySave: false,
+    relayIncoming: {},
+    relayPending: {},
     // スナップショット関連
     pendingCapture: null, // { rawCanvas, pointers, targetFeed }
     selectedCategory: '現場確認',
@@ -97,12 +113,30 @@
       'btn-share-invite',
       'btn-open-history',
       'snapshot-count',
+      'btn-toggle-fullscreen',
       'btn-open-settings-call',
       'stage-wrapper',
       'main-video',
       'pointer-canvas',
       'main-video-label',
+      'fullscreen-floating-bar',
+      'btn-fullscreen-capture',
+      'btn-exit-fullscreen',
+      'btn-clear-pointers',
       'pointer-hint-banner',
+      'btn-banner-pointer-settings',
+      'pointer-settings-popover',
+      'btn-close-pointer-settings',
+      'pointer-shape-group',
+      'pointer-color-group',
+      'pointer-duration-group',
+      'more-controls-menu',
+      'btn-close-more-menu',
+      'btn-rotate-video',
+      'rotate-angle-badge',
+      'btn-open-pointer-settings',
+      'btn-menu-fullscreen',
+      'btn-menu-settings',
       'waiting-overlay',
       'waiting-room-id',
       'btn-waiting-copy',
@@ -122,12 +156,15 @@
       'speaker-label',
       'btn-open-minutes',
       'rec-dot',
+      'btn-more-controls',
+      'rec-dot-more',
       'btn-end-call',
       'snapshot-modal',
       'snapshot-preview-img',
       'chk-burn-pointer',
       'category-chips',
       'snapshot-comment',
+      'snapshot-relay-notice',
       'snapshot-gas-warning',
       'btn-download-local',
       'btn-upload-snapshot',
@@ -403,9 +440,19 @@
     if (!state.localStream) return;
 
     const nextFacing = state.facingMode === 'environment' ? 'user' : 'environment';
+    const prevDeg = state.rotationDeg;
+
+    // 回転パイプラインを一時停止し、既存カメラトラックを解放（モバイル端末のカメラ占有回避）
+    stopRotationPipeline(false);
+    if (state.rawLocalVideoTrack) {
+      try { state.rawLocalVideoTrack.stop(); } catch (_) {}
+      state.rawLocalVideoTrack = null;
+    }
     const oldVideoTracks = state.localStream.getVideoTracks();
-    // モバイルブラウザでは既存トラックをstopしないと別カメラを開けない端末がある
-    oldVideoTracks.forEach((t) => t.stop());
+    oldVideoTracks.forEach((t) => {
+      try { t.stop(); } catch (_) {}
+      state.localStream.removeTrack(t);
+    });
 
     let newStream = null;
     try {
@@ -419,7 +466,6 @@
       });
       state.facingMode = nextFacing;
     } catch (_) {
-      // exact非対応端末・PC複数カメラ向けフォールバック
       await refreshDeviceLists();
       if (state.videoDeviceIds.length > 1) {
         state.currentVideoDeviceIndex = (state.currentVideoDeviceIndex + 1) % state.videoDeviceIds.length;
@@ -448,24 +494,142 @@
     }
 
     const newVideoTrack = newStream.getVideoTracks()[0];
-    oldVideoTracks.forEach((t) => state.localStream.removeTrack(t));
-    state.localStream.addTrack(newVideoTrack);
+    state.rawLocalVideoTrack = newVideoTrack;
 
-    // 通話中のPeerConnectionトラックを切断なしで差し替え
+    if (prevDeg !== 0) {
+      await applyVideoRotation(prevDeg);
+    } else {
+      await replaceOutgoingVideoTrack(newVideoTrack);
+    }
+
+    showToast(state.facingMode === 'environment' ? '外カメラ（現場撮影用）に切り替えました' : '内カメラに切り替えました');
+  }
+
+  async function replaceOutgoingVideoTrack(nextTrack) {
+    if (!state.localStream || !nextTrack) return;
+    state.localStream.getVideoTracks().forEach((t) => {
+      if (t !== nextTrack) state.localStream.removeTrack(t);
+    });
+    if (!state.localStream.getVideoTracks().includes(nextTrack)) {
+      state.localStream.addTrack(nextTrack);
+    }
+
     if (state.mediaCall && state.mediaCall.peerConnection) {
       const senders = state.mediaCall.peerConnection.getSenders();
-      const videoSender = senders.find((s) => s.track && s.track.kind === 'video');
+      const videoSender = senders.find((s) => s.track && s.track.kind === 'video')
+        || senders.find((s) => !s.track);
       if (videoSender) {
         try {
-          await videoSender.replaceTrack(newVideoTrack);
+          await videoSender.replaceTrack(nextTrack);
         } catch (repErr) {
           console.warn('replaceTrackエラー:', repErr);
         }
       }
     }
-
     bindStreamsToVideos();
-    showToast(state.facingMode === 'environment' ? '外カメラ（現場撮影用）に切り替えました' : '内カメラに切り替えました');
+  }
+
+  function stopRotationPipeline(restoreRawTrack = false) {
+    if (state.rotationTimerId) {
+      clearInterval(state.rotationTimerId);
+      state.rotationTimerId = null;
+    }
+    if (state.rotatedVideoTrack) {
+      try { state.rotatedVideoTrack.stop(); } catch (_) {}
+      state.rotatedVideoTrack = null;
+    }
+    if (state.rotationVideo) {
+      try {
+        state.rotationVideo.pause();
+        state.rotationVideo.srcObject = null;
+      } catch (_) {}
+      state.rotationVideo = null;
+    }
+    state.rotationCanvas = null;
+
+    if (restoreRawTrack && state.rawLocalVideoTrack && state.rawLocalVideoTrack.readyState === 'live') {
+      replaceOutgoingVideoTrack(state.rawLocalVideoTrack);
+    }
+  }
+
+  async function applyVideoRotation(deg) {
+    state.rotationDeg = ((deg % 360) + 360) % 360;
+    if (el['rotate-angle-badge']) {
+      el['rotate-angle-badge'].textContent = state.rotationDeg + '°';
+    }
+
+    if (!state.rawLocalVideoTrack || state.rawLocalVideoTrack.readyState !== 'live') {
+      showToast('カメラ映像が利用できないため回転できません。', 'warn');
+      return;
+    }
+
+    if (state.rotationDeg === 0) {
+      stopRotationPipeline(true);
+      return;
+    }
+
+    stopRotationPipeline(false);
+
+    const srcVideo = document.createElement('video');
+    srcVideo.muted = true;
+    srcVideo.playsInline = true;
+    srcVideo.autoplay = true;
+    srcVideo.srcObject = new MediaStream([state.rawLocalVideoTrack]);
+
+    try {
+      await srcVideo.play();
+    } catch (_) {}
+
+    // 映像寸法が確定するまで少し待つ
+    for (let i = 0; i < 25; i++) {
+      if (srcVideo.videoWidth > 0 && srcVideo.videoHeight > 0) break;
+      await new Promise((r) => setTimeout(r, 60));
+    }
+
+    const vw = srcVideo.videoWidth || 1280;
+    const vh = srcVideo.videoHeight || 720;
+    const swap = state.rotationDeg === 90 || state.rotationDeg === 270;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = swap ? vh : vw;
+    canvas.height = swap ? vw : vh;
+    const ctx = canvas.getContext('2d');
+    const rad = (state.rotationDeg * Math.PI) / 180;
+
+    const drawFrame = () => {
+      if (!srcVideo || srcVideo.readyState < 2) return;
+      const curW = srcVideo.videoWidth || vw;
+      const curH = srcVideo.videoHeight || vh;
+      const targetW = swap ? curH : curW;
+      const targetH = swap ? curW : curH;
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      ctx.save();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.translate(canvas.width / 2, canvas.height / 2);
+      ctx.rotate(rad);
+      ctx.drawImage(srcVideo, -curW / 2, -curH / 2, curW, curH);
+      ctx.restore();
+    };
+
+    drawFrame();
+    const rotatedStream = canvas.captureStream(25);
+    const rotatedTrack = rotatedStream.getVideoTracks()[0];
+
+    state.rotationVideo = srcVideo;
+    state.rotationCanvas = canvas;
+    state.rotatedVideoTrack = rotatedTrack;
+    state.rotationTimerId = setInterval(drawFrame, 40);
+
+    await replaceOutgoingVideoTrack(rotatedTrack);
+  }
+
+  async function rotateLocalVideo() {
+    const nextDeg = (state.rotationDeg + 90) % 360;
+    await applyVideoRotation(nextDeg);
+    showToast('カメラ映像を ' + nextDeg + '° に回転しました');
   }
 
   function toggleMic() {
@@ -477,7 +641,7 @@
     el['btn-toggle-mic'].classList.toggle('is-muted', state.isMicMuted);
     el['btn-toggle-mic'].setAttribute('aria-pressed', String(state.isMicMuted));
     el['mic-icon'].textContent = state.isMicMuted ? '🔇' : '🎤';
-    el['mic-label'].textContent = state.isMicMuted ? 'マイク OFF' : 'マイク ON';
+    el['mic-label'].textContent = state.isMicMuted ? 'ミュート' : 'マイク';
   }
 
   async function toggleSpeaker() {
@@ -613,6 +777,11 @@
     state.peerName = '';
     state.mainSource = role === 'host' ? 'local' : 'remote';
     state.isPointerMode = true;
+    state.isFullscreenUi = false;
+    state.rotationDeg = 0;
+    state.peerCanRelaySave = false;
+    state.relayIncoming = {};
+    state.relayPending = {};
     state.snapshots = [];
     state.pointers = [];
     state.lastPointer = null;
@@ -624,6 +793,7 @@
 
     try {
       state.localStream = await acquireInitialMedia(role);
+      state.rawLocalVideoTrack = state.localStream.getVideoTracks()[0] || null;
     } catch (mediaErr) {
       showToast(mediaErr.message, 'error');
       return;
@@ -632,9 +802,14 @@
     // 画面遷移
     el['lobby-view'].classList.add('hidden');
     el['call-view'].classList.remove('hidden');
+    el['call-view'].classList.remove('is-fullscreen-ui');
+    el['fullscreen-floating-bar'].classList.add('hidden');
+    el['rotate-angle-badge'].textContent = '0°';
     el['topbar-site-name'].textContent = state.siteName;
     el['topbar-room-id'].textContent = state.roomId;
     el['waiting-room-id'].textContent = state.roomId;
+    closeAllPopovers();
+    syncPointerSettingsUI();
     updateSnapshotHistoryUI();
     updatePointerModeUI();
     bindStreamsToVideos();
@@ -746,6 +921,8 @@
         userName: state.userName,
         role: state.role,
         siteName: state.siteName,
+        sitePageId: state.selectedSitePageId,
+        canRelaySave: Boolean(state.settings.gasUrl),
       });
     });
 
@@ -754,12 +931,20 @@
       switch (msg.type) {
         case 'hello':
           state.peerName = msg.userName || '相手';
+          state.peerCanRelaySave = Boolean(msg.canRelaySave);
           if (state.role === 'guest' && msg.siteName && state.siteName === '未指定現場') {
             state.siteName = msg.siteName;
             el['topbar-site-name'].textContent = state.siteName;
           }
+          if (state.role === 'guest' && msg.sitePageId && !state.selectedSitePageId) {
+            state.selectedSitePageId = msg.sitePageId;
+          }
           bindStreamsToVideos();
           showToast(state.peerName + ' さんが参加しました');
+          break;
+
+        case 'host_capabilities':
+          state.peerCanRelaySave = Boolean(msg.canRelaySave);
           break;
 
         case 'pointer':
@@ -769,9 +954,15 @@
             senderName: String(msg.senderName || '相手'),
             targetFeed: msg.targetFeed === 'guest' ? 'guest' : 'host',
             color: msg.color || '#ef4444',
+            shape: msg.shape || 'arrow',
+            durationMs: typeof msg.durationMs === 'number' ? msg.durationMs : POINTER_DURATION_MS,
             isRemote: true,
           });
           playPointerBeep();
+          break;
+
+        case 'pointer_clear':
+          clearAllPointers(false);
           break;
 
         case 'snapshot_saved':
@@ -788,6 +979,63 @@
           }
           break;
 
+        // ゲストからのクラウド保存リレー（チャンク受信）
+        case 'relay_snapshot_start':
+          if (msg.reqId) {
+            state.relayIncoming[msg.reqId] = {
+              meta: msg.meta || {},
+              totalChunks: Number(msg.totalChunks) || 0,
+              chunks: [],
+            };
+          }
+          break;
+
+        case 'relay_snapshot_chunk':
+          if (msg.reqId && state.relayIncoming[msg.reqId]) {
+            state.relayIncoming[msg.reqId].chunks[msg.index] = msg.data;
+          }
+          break;
+
+        case 'relay_snapshot_end':
+          if (msg.reqId && state.relayIncoming[msg.reqId]) {
+            const job = state.relayIncoming[msg.reqId];
+            delete state.relayIncoming[msg.reqId];
+            handleHostRelaySnapshot(msg.reqId, job);
+          }
+          break;
+
+        case 'relay_snapshot_result':
+          if (msg.reqId && state.relayPending[msg.reqId]) {
+            const pending = state.relayPending[msg.reqId];
+            delete state.relayPending[msg.reqId];
+            clearTimeout(pending.timer);
+            if (msg.ok) {
+              pending.resolve(msg);
+            } else {
+              pending.reject(new Error(msg.error || 'ホスト経由保存に失敗しました。'));
+            }
+          }
+          break;
+
+        case 'relay_summarize_request':
+          if (msg.reqId) {
+            handleHostRelaySummarize(msg.reqId, msg.payload || {});
+          }
+          break;
+
+        case 'relay_summarize_result':
+          if (msg.reqId && state.relayPending[msg.reqId]) {
+            const pending = state.relayPending[msg.reqId];
+            delete state.relayPending[msg.reqId];
+            clearTimeout(pending.timer);
+            if (msg.ok) {
+              pending.resolve(msg.result);
+            } else {
+              pending.reject(new Error(msg.error || 'ホスト経由のAI議事録作成に失敗しました。'));
+            }
+          }
+          break;
+
         default:
           break;
       }
@@ -796,6 +1044,7 @@
     conn.on('close', () => {
       if (state.dataConn === conn) {
         state.dataConn = null;
+        state.peerCanRelaySave = false;
       }
     });
   }
@@ -822,11 +1071,21 @@
 
   function cleanupSession() {
     stopSpeechRecognition();
+    stopRotationPipeline(false);
+    closeAllPopovers();
+    setFullscreenUi(false);
 
     if (state.pointerAnimId) {
       cancelAnimationFrame(state.pointerAnimId);
       state.pointerAnimId = null;
     }
+
+    Object.keys(state.relayPending).forEach((reqId) => {
+      clearTimeout(state.relayPending[reqId].timer);
+    });
+    state.relayPending = {};
+    state.relayIncoming = {};
+    state.peerCanRelaySave = false;
 
     if (state.dataConn) {
       try { state.dataConn.close(); } catch (_) {}
@@ -840,6 +1099,10 @@
       try { state.peer.destroy(); } catch (_) {}
       state.peer = null;
     }
+    if (state.rawLocalVideoTrack) {
+      try { state.rawLocalVideoTrack.stop(); } catch (_) {}
+      state.rawLocalVideoTrack = null;
+    }
     if (state.localStream) {
       state.localStream.getTracks().forEach((t) => t.stop());
       state.localStream = null;
@@ -847,6 +1110,55 @@
     state.remoteStream = null;
     el['main-video'].srcObject = null;
     el['pip-video'].srcObject = null;
+  }
+
+  /* =========================================================
+     全画面UI切替 ＆ フローティングメニュー制御
+  ========================================================== */
+  function setFullscreenUi(enabled) {
+    state.isFullscreenUi = Boolean(enabled);
+    el['call-view'].classList.toggle('is-fullscreen-ui', state.isFullscreenUi);
+    el['fullscreen-floating-bar'].classList.toggle('hidden', !state.isFullscreenUi);
+    if (state.isFullscreenUi) {
+      closeAllPopovers();
+    }
+  }
+
+  function closeAllPopovers() {
+    if (el['more-controls-menu']) el['more-controls-menu'].classList.add('hidden');
+    if (el['pointer-settings-popover']) el['pointer-settings-popover'].classList.add('hidden');
+    if (el['btn-more-controls']) el['btn-more-controls'].setAttribute('aria-expanded', 'false');
+  }
+
+  function toggleMoreMenu() {
+    const isHidden = el['more-controls-menu'].classList.contains('hidden');
+    closeAllPopovers();
+    if (isHidden) {
+      el['more-controls-menu'].classList.remove('hidden');
+      el['btn-more-controls'].setAttribute('aria-expanded', 'true');
+    }
+  }
+
+  function openPointerSettingsPopover() {
+    closeAllPopovers();
+    syncPointerSettingsUI();
+    el['pointer-settings-popover'].classList.remove('hidden');
+  }
+
+  function syncPointerSettingsUI() {
+    const shape = state.settings.pointerShape || 'arrow';
+    const color = state.settings.pointerColor || '#ef4444';
+    const dur = Number(state.settings.pointerDurationMs);
+
+    el['pointer-shape-group'].querySelectorAll('.pop-chip').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.shape === shape);
+    });
+    el['pointer-color-group'].querySelectorAll('.color-swatch').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.color === color);
+    });
+    el['pointer-duration-group'].querySelectorAll('.pop-chip').forEach((btn) => {
+      btn.classList.toggle('active', Number(btn.dataset.duration) === dur);
+    });
   }
 
   /* =========================================================
@@ -921,13 +1233,20 @@
     if (xRatio < 0 || xRatio > 1 || yRatio < 0 || yRatio > 1) return;
 
     const targetFeed = currentMainFeed();
-    const color = state.role === 'guest' ? '#ef4444' : '#f97316';
+    const color = state.settings.pointerColor || (state.role === 'guest' ? '#ef4444' : '#f97316');
+    const shape = state.settings.pointerShape || 'arrow';
+    const durationMs = typeof state.settings.pointerDurationMs === 'number'
+      ? state.settings.pointerDurationMs
+      : POINTER_DURATION_MS;
+
     const marker = {
       xRatio,
       yRatio,
       senderName: state.userName,
       targetFeed,
       color,
+      shape,
+      durationMs,
       isRemote: false,
     };
 
@@ -941,25 +1260,48 @@
       senderName: state.userName,
       targetFeed,
       color,
+      shape,
+      durationMs,
     });
   }
 
   function addPointerMarker(marker) {
     const now = performance.now();
     const item = {
+      shape: 'arrow',
+      durationMs: POINTER_DURATION_MS,
       ...marker,
       createdAt: now,
     };
     state.pointers.push(item);
-    if (state.pointers.length > 8) {
+    if (state.pointers.length > 10) {
       state.pointers.shift();
     }
     state.lastPointer = item;
+    updateClearPointersButton();
   }
 
-  function drawSinglePointer(ctx, px, py, marker, progress, scale = 1) {
-    const alpha = progress > 0.8 ? Math.max(0, 1 - (progress - 0.8) / 0.2) : 1;
-    const pulseRadius = (16 + progress * 38) * scale;
+  function clearAllPointers(broadcast = true) {
+    state.pointers = [];
+    state.lastPointer = null;
+    updateClearPointersButton();
+    if (broadcast) {
+      sendDataMessage({ type: 'pointer_clear' });
+      showToast('画面のマーカーを消去しました');
+    }
+  }
+
+  function updateClearPointersButton() {
+    if (!el['btn-clear-pointers']) return;
+    const hasPersistent = state.pointers.some((p) => Number(p.durationMs) === 0);
+    el['btn-clear-pointers'].classList.toggle('hidden', !hasPersistent);
+  }
+
+  function drawSinglePointer(ctx, px, py, marker, progress, scale = 1, isPersistent = false) {
+    const alpha = isPersistent ? 1 : (progress > 0.8 ? Math.max(0, 1 - (progress - 0.8) / 0.2) : 1);
+    const color = marker.color || '#ef4444';
+    const shape = marker.shape || 'arrow';
+    const pulseRadius = (16 + progress * 36) * scale;
 
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -967,70 +1309,112 @@
     // 1. 波紋（パルス円）
     ctx.beginPath();
     ctx.arc(px, py, pulseRadius, 0, Math.PI * 2);
-    ctx.strokeStyle = marker.color || '#ef4444';
+    ctx.strokeStyle = color;
     ctx.lineWidth = Math.max(2, 4 * (1 - progress * 0.6)) * scale;
     ctx.stroke();
 
-    // 2. ターゲット中心円（白フチ＋赤丸）
-    ctx.beginPath();
-    ctx.arc(px, py, 10 * scale, 0, Math.PI * 2);
-    ctx.fillStyle = marker.color || '#ef4444';
-    ctx.fill();
-    ctx.lineWidth = 3 * scale;
-    ctx.strokeStyle = '#ffffff';
-    ctx.stroke();
+    if (shape === 'circle') {
+      // 丸囲み（◎）：対象を囲む太いリング＋中心ドット
+      ctx.beginPath();
+      ctx.arc(px, py, 28 * scale, 0, Math.PI * 2);
+      ctx.lineWidth = 8 * scale;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
 
-    // 3. 目立つ矢印（右斜め下から対象ポイントを指す）
-    const tipX = px + 6 * scale;
-    const tipY = py + 6 * scale;
-    const tailX = px + 46 * scale;
-    const tailY = py + 46 * scale;
+      ctx.beginPath();
+      ctx.arc(px, py, 28 * scale, 0, Math.PI * 2);
+      ctx.lineWidth = 4.5 * scale;
+      ctx.strokeStyle = color;
+      ctx.stroke();
 
-    // 矢印の軸（白フチ → 色）
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    ctx.moveTo(tailX, tailY);
-    ctx.lineTo(tipX, tipY);
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 11 * scale;
-    ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(px, py, 5 * scale, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.lineWidth = 2 * scale;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+    } else if (shape === 'pin') {
+      // ピン（📍）：対象位置に先端が刺さるドロップ型ピン
+      const pinH = 44 * scale;
+      const pinR = 16 * scale;
+      const headY = py - pinH + pinR;
 
-    ctx.beginPath();
-    ctx.moveTo(tailX, tailY);
-    ctx.lineTo(tipX, tipY);
-    ctx.strokeStyle = marker.color || '#ef4444';
-    ctx.lineWidth = 6 * scale;
-    ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.bezierCurveTo(px - pinR * 1.1, headY + pinR * 0.9, px - pinR, headY - pinR * 0.2, px, headY - pinR);
+      ctx.bezierCurveTo(px + pinR, headY - pinR * 0.2, px + pinR * 1.1, headY + pinR * 0.9, px, py);
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.lineWidth = 3 * scale;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
 
-    // 矢じり
-    const headLen = 18 * scale;
-    ctx.beginPath();
-    ctx.moveTo(tipX, tipY);
-    ctx.lineTo(tipX + headLen, tipY + 3 * scale);
-    ctx.lineTo(tipX + 3 * scale, tipY + headLen);
-    ctx.closePath();
-    ctx.fillStyle = marker.color || '#ef4444';
-    ctx.fill();
-    ctx.lineWidth = 2.5 * scale;
-    ctx.strokeStyle = '#ffffff';
-    ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(px, headY, 6 * scale, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+    } else {
+      // 矢印（標準）：ターゲット中心円＋右斜め下からの太矢印
+      ctx.beginPath();
+      ctx.arc(px, py, 10 * scale, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.lineWidth = 3 * scale;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
 
-    // 4. 指差し者名ラベル
-    const labelText = '👆 ' + (marker.senderName || '指差し');
+      const tipX = px + 6 * scale;
+      const tipY = py + 6 * scale;
+      const tailX = px + 46 * scale;
+      const tailY = py + 46 * scale;
+
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(tailX, tailY);
+      ctx.lineTo(tipX, tipY);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 11 * scale;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(tailX, tailY);
+      ctx.lineTo(tipX, tipY);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 6 * scale;
+      ctx.stroke();
+
+      const headLen = 18 * scale;
+      ctx.beginPath();
+      ctx.moveTo(tipX, tipY);
+      ctx.lineTo(tipX + headLen, tipY + 3 * scale);
+      ctx.lineTo(tipX + 3 * scale, tipY + headLen);
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.lineWidth = 2.5 * scale;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+    }
+
+    // 名前ラベル
+    const labelText = (shape === 'pin' ? '📍 ' : shape === 'circle' ? '◎ ' : '👆 ') + (marker.senderName || '指差し');
     ctx.font = 'bold ' + Math.round(14 * scale) + 'px sans-serif';
     const textW = ctx.measureText(labelText).width;
     const padX = 10 * scale;
     const boxW = textW + padX * 2;
     const boxH = 26 * scale;
+    const labelOffset = shape === 'pin' ? 76 * scale : 46 * scale;
     const boxX = Math.max(8, Math.min(ctx.canvas.width - boxW - 8, px - boxW / 2));
-    const boxY = Math.max(8, py - 46 * scale);
+    const boxY = Math.max(8, py - labelOffset);
 
     ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
     roundRectPath(ctx, boxX, boxY, boxW, boxH, 8 * scale);
     ctx.fill();
     ctx.lineWidth = 2 * scale;
-    ctx.strokeStyle = marker.color || '#ef4444';
+    ctx.strokeStyle = color;
     ctx.stroke();
 
     ctx.fillStyle = '#ffffff';
@@ -1065,17 +1449,29 @@
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
       const now = performance.now();
-      state.pointers = state.pointers.filter((p) => now - p.createdAt < POINTER_DURATION_MS);
+      const prevLen = state.pointers.length;
+      state.pointers = state.pointers.filter((p) => {
+        const dur = Number(p.durationMs);
+        if (dur === 0) return true;
+        return now - p.createdAt < (dur || POINTER_DURATION_MS);
+      });
+      if (state.pointers.length !== prevLen) {
+        updateClearPointersButton();
+      }
 
       const activeFeed = currentMainFeed();
       const vRect = getRenderedVideoRect(el['main-video']);
 
       state.pointers.forEach((p) => {
         if (p.targetFeed !== activeFeed) return;
-        const progress = Math.min(1, (now - p.createdAt) / POINTER_DURATION_MS);
+        const dur = Number(p.durationMs);
+        const isPersistent = dur === 0;
+        const progress = isPersistent
+          ? ((now - p.createdAt) % 1600) / 1600
+          : Math.min(1, (now - p.createdAt) / (dur || POINTER_DURATION_MS));
         const px = vRect.left + p.xRatio * vRect.width;
         const py = vRect.top + p.yRatio * vRect.height;
-        drawSinglePointer(ctx, px, py, p, progress, 1);
+        drawSinglePointer(ctx, px, py, p, progress, 1, isPersistent);
       });
 
       state.pointerAnimId = requestAnimationFrame(render);
@@ -1156,11 +1552,19 @@
     el['chk-burn-pointer'].checked = capturePointers.length > 0;
     el['chk-burn-pointer'].disabled = capturePointers.length === 0;
     el['snapshot-comment'].value = '';
-    el['snapshot-gas-warning'].classList.toggle('hidden', Boolean(state.settings.gasUrl));
-    el['btn-upload-snapshot'].disabled = !state.settings.gasUrl;
+
+    const hasDirectGas = Boolean(state.settings.gasUrl);
+    const canRelay = !hasDirectGas && canRelayViaHost();
+    el['snapshot-relay-notice'].classList.toggle('hidden', !canRelay);
+    el['snapshot-gas-warning'].classList.toggle('hidden', hasDirectGas || canRelay);
+    el['btn-upload-snapshot'].disabled = !(hasDirectGas || canRelay);
 
     renderSnapshotPreview();
     openModal('snapshot-modal');
+  }
+
+  function canRelayViaHost() {
+    return Boolean(state.peerCanRelaySave && state.dataConn && state.dataConn.open);
   }
 
   function buildFinalSnapshotDataUrl() {
@@ -1177,7 +1581,7 @@
       pointers.forEach((p) => {
         const px = p.xRatio * outCanvas.width;
         const py = p.yRatio * outCanvas.height;
-        drawSinglePointer(ctx, px, py, p, 0.25, scale);
+        drawSinglePointer(ctx, px, py, p, 0.25, scale, true);
       });
     }
 
@@ -1204,8 +1608,114 @@
     showToast('証拠写真を端末にダウンロードしました');
   }
 
-  async function uploadSnapshotToGas() {
+  async function relaySnapshotViaHost(meta, dataUrl) {
+    if (!canRelayViaHost()) {
+      throw new Error('ホスト端末との接続が切れているため経由保存できません。');
+    }
+
+    const reqId = 'snap_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+    const totalChunks = Math.ceil(dataUrl.length / RELAY_CHUNK_SIZE);
+
+    const promise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        delete state.relayPending[reqId];
+        reject(new Error('ホスト経由の保存がタイムアウトしました。再度お試しください。'));
+      }, 45000);
+      state.relayPending[reqId] = { resolve, reject, timer };
+    });
+
+    sendDataMessage({
+      type: 'relay_snapshot_start',
+      reqId,
+      totalChunks,
+      meta,
+    });
+
+    for (let i = 0; i < totalChunks; i++) {
+      sendDataMessage({
+        type: 'relay_snapshot_chunk',
+        reqId,
+        index: i,
+        data: dataUrl.slice(i * RELAY_CHUNK_SIZE, (i + 1) * RELAY_CHUNK_SIZE),
+      });
+      if (i % 6 === 5) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    }
+
+    sendDataMessage({
+      type: 'relay_snapshot_end',
+      reqId,
+    });
+
+    return promise;
+  }
+
+  async function handleHostRelaySnapshot(reqId, job) {
     if (!state.settings.gasUrl) {
+      sendDataMessage({
+        type: 'relay_snapshot_result',
+        reqId,
+        ok: false,
+        error: 'ホスト端末にGAS保存先URLが設定されていません。',
+      });
+      return;
+    }
+
+    try {
+      const imageBase64 = job.chunks.join('');
+      const meta = job.meta || {};
+      const res = await postToGas({
+        action: 'save_snapshot',
+        roomId: meta.roomId || state.roomId,
+        siteName: meta.siteName || state.siteName,
+        sitePageId: meta.sitePageId || state.selectedSitePageId,
+        authorName: meta.authorName || state.peerName || 'ゲスト',
+        authorRole: meta.authorRole || '監督員・事務所',
+        employeePageId: meta.employeePageId || '',
+        category: meta.category || '現場確認',
+        comment: meta.comment || '',
+        hasPointer: Boolean(meta.hasPointer),
+        imageBase64,
+      });
+
+      const record = {
+        timestamp: res.timestamp || new Date().toLocaleString('ja-JP'),
+        authorName: meta.authorName || state.peerName || 'ゲスト',
+        category: meta.category || '現場確認',
+        comment: meta.comment || '',
+        fileName: res.fileName || '',
+        fileUrl: res.fileUrl || '',
+        notionPageUrl: res.notionPageUrl || '',
+        thumbUrl: '',
+      };
+
+      state.snapshots.unshift({ ...record, thumbUrl: imageBase64 });
+      updateSnapshotHistoryUI();
+      showToast(record.authorName + ' さんの証拠写真を代理保存しました！');
+
+      sendDataMessage({
+        type: 'relay_snapshot_result',
+        reqId,
+        ok: true,
+        record,
+        warnings: res.warnings || [],
+      });
+    } catch (err) {
+      sendDataMessage({
+        type: 'relay_snapshot_result',
+        reqId,
+        ok: false,
+        error: err.message,
+      });
+    }
+  }
+
+  async function uploadSnapshotToGas() {
+    const hasDirectGas = Boolean(state.settings.gasUrl);
+    const useRelay = !hasDirectGas && canRelayViaHost();
+
+    if (!hasDirectGas && !useRelay) {
       showToast('先に「⚙️ 保存先設定」でGAS WebアプリURLを設定してください。', 'warn');
       return;
     }
@@ -1216,47 +1726,62 @@
     const btn = el['btn-upload-snapshot'];
     const prevHtml = btn.innerHTML;
     btn.disabled = true;
-    btn.innerHTML = '<span>⏳</span><span>保存中...</span>';
+    btn.innerHTML = useRelay
+      ? '<span>⏳</span><span>ホスト経由で保存中...</span>'
+      : '<span>⏳</span><span>保存中...</span>';
+
+    const meta = {
+      roomId: state.roomId,
+      siteName: state.siteName,
+      sitePageId: state.selectedSitePageId,
+      authorName: state.userName,
+      authorRole: state.role === 'host' ? '現場側' : '監督員・事務所',
+      employeePageId: state.selectedEmployeePageId,
+      category: state.selectedCategory,
+      comment: el['snapshot-comment'].value.trim(),
+      hasPointer: el['chk-burn-pointer'].checked && state.pendingCapture.pointers.length > 0,
+    };
 
     try {
-      const res = await postToGas({
-        action: 'save_snapshot',
-        roomId: state.roomId,
-        siteName: state.siteName,
-        sitePageId: state.selectedSitePageId,
-        authorName: state.userName,
-        authorRole: state.role === 'host' ? '現場側' : '監督員・事務所',
-        employeePageId: state.selectedEmployeePageId,
-        category: state.selectedCategory,
-        comment: el['snapshot-comment'].value.trim(),
-        hasPointer: el['chk-burn-pointer'].checked && state.pendingCapture.pointers.length > 0,
-        imageBase64: dataUrl,
-      });
+      let record;
+      let warnings = [];
 
-      const record = {
-        timestamp: res.timestamp || new Date().toLocaleString('ja-JP'),
-        authorName: state.userName,
-        category: state.selectedCategory,
-        comment: el['snapshot-comment'].value.trim(),
-        fileName: res.fileName || '',
-        fileUrl: res.fileUrl || '',
-        notionPageUrl: res.notionPageUrl || '',
-        thumbUrl: dataUrl,
-      };
+      if (useRelay) {
+        const relayRes = await relaySnapshotViaHost(meta, dataUrl);
+        record = { ...relayRes.record, thumbUrl: dataUrl };
+        warnings = relayRes.warnings || [];
+      } else {
+        const res = await postToGas({
+          action: 'save_snapshot',
+          ...meta,
+          imageBase64: dataUrl,
+        });
+        record = {
+          timestamp: res.timestamp || new Date().toLocaleString('ja-JP'),
+          authorName: state.userName,
+          category: state.selectedCategory,
+          comment: meta.comment,
+          fileName: res.fileName || '',
+          fileUrl: res.fileUrl || '',
+          notionPageUrl: res.notionPageUrl || '',
+          thumbUrl: dataUrl,
+        };
+        warnings = res.warnings || [];
+
+        // 相手側にも保存通知を送信（サムネイルは軽量化のため省略しURLのみ共有）
+        sendDataMessage({
+          type: 'snapshot_saved',
+          record: { ...record, thumbUrl: '' },
+        });
+      }
 
       state.snapshots.unshift(record);
       updateSnapshotHistoryUI();
 
-      // 相手側にも保存通知を送信（サムネイルは軽量化のため省略しURLのみ共有）
-      sendDataMessage({
-        type: 'snapshot_saved',
-        record: { ...record, thumbUrl: '' },
-      });
-
       closeModal('snapshot-modal');
       showToast('Google Drive・記録に証拠写真を保存しました！');
-      if (Array.isArray(res.warnings) && res.warnings.length > 0) {
-        showToast(res.warnings.join(' / '), 'warn');
+      if (Array.isArray(warnings) && warnings.length > 0) {
+        showToast(warnings.join(' / '), 'warn');
       }
     } catch (err) {
       showToast('保存に失敗しました: ' + err.message, 'error');
@@ -1405,6 +1930,7 @@
 
   function updateSpeechUI() {
     el['rec-dot'].classList.toggle('hidden', !state.isSpeechActive);
+    if (el['rec-dot-more']) el['rec-dot-more'].classList.toggle('hidden', !state.isSpeechActive);
     el['speech-btn-icon'].textContent = state.isSpeechActive ? '⏹️' : '🎙️';
     el['speech-btn-label'].textContent = state.isSpeechActive ? '音声文字起こしを停止' : '音声文字起こしを開始';
     el['speech-status'].textContent = state.isSpeechActive ? '● 文字起こし中...' : '停止中';
@@ -1420,8 +1946,59 @@
     }
   }
 
-  async function generateAiSummary() {
+  async function relaySummarizeViaHost(payload) {
+    const reqId = 'sum_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+    const promise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        delete state.relayPending[reqId];
+        reject(new Error('ホスト経由のAI議事録作成がタイムアウトしました。'));
+      }, 60000);
+      state.relayPending[reqId] = { resolve, reject, timer };
+    });
+    sendDataMessage({
+      type: 'relay_summarize_request',
+      reqId,
+      payload,
+    });
+    return promise;
+  }
+
+  async function handleHostRelaySummarize(reqId, payload) {
     if (!state.settings.gasUrl) {
+      sendDataMessage({
+        type: 'relay_summarize_result',
+        reqId,
+        ok: false,
+        error: 'ホスト端末にGAS保存先URLが設定されていません。',
+      });
+      return;
+    }
+    try {
+      const res = await postToGas({
+        action: 'summarize_meeting',
+        ...payload,
+        sitePageId: payload.sitePageId || state.selectedSitePageId,
+      });
+      sendDataMessage({
+        type: 'relay_summarize_result',
+        reqId,
+        ok: true,
+        result: res,
+      });
+    } catch (err) {
+      sendDataMessage({
+        type: 'relay_summarize_result',
+        reqId,
+        ok: false,
+        error: err.message,
+      });
+    }
+  }
+
+  async function generateAiSummary() {
+    const hasDirectGas = Boolean(state.settings.gasUrl);
+    const useRelay = !hasDirectGas && canRelayViaHost();
+    if (!hasDirectGas && !useRelay) {
       showToast('先に「⚙️ 保存先設定」でGAS WebアプリURLを設定してください。', 'warn');
       return;
     }
@@ -1447,15 +2024,18 @@
         fileUrl: s.fileUrl,
       }));
 
-      const res = await postToGas({
-        action: 'summarize_meeting',
+      const payload = {
         roomId: state.roomId,
         siteName: state.siteName,
         sitePageId: state.selectedSitePageId,
         participants,
         transcript,
         snapshots: snapshotMeta,
-      });
+      };
+
+      const res = useRelay
+        ? await relaySummarizeViaHost(payload)
+        : await postToGas({ action: 'summarize_meeting', ...payload });
 
       el['ai-summary-text'].textContent = res.summary || '';
       el['ai-summary-links'].innerHTML = '';
@@ -1550,6 +2130,10 @@
     saveSettingsToStorage();
     closeModal('settings-modal');
     showToast('設定を保存しました');
+    sendDataMessage({
+      type: 'host_capabilities',
+      canRelaySave: Boolean(state.settings.gasUrl),
+    });
     loadMasterOptions(false);
   }
 
@@ -1851,16 +2435,57 @@
     });
     el['pointer-canvas'].addEventListener('pointerdown', handleCanvasPointerDown);
 
-    // 下部コントロールバー
+    // 下部コントロールバー＆その他メニュー
     el['btn-toggle-pointer'].addEventListener('click', togglePointerMode);
     el['btn-capture'].addEventListener('click', openSnapshotCapture);
+    el['btn-fullscreen-capture'].addEventListener('click', openSnapshotCapture);
     el['btn-switch-camera'].addEventListener('click', switchCamera);
     el['btn-toggle-mic'].addEventListener('click', toggleMic);
+    el['btn-more-controls'].addEventListener('click', toggleMoreMenu);
+    el['btn-close-more-menu'].addEventListener('click', closeAllPopovers);
+    el['btn-rotate-video'].addEventListener('click', () => {
+      rotateLocalVideo();
+    });
+    el['btn-open-pointer-settings'].addEventListener('click', openPointerSettingsPopover);
+    el['btn-banner-pointer-settings'].addEventListener('click', openPointerSettingsPopover);
+    el['btn-close-pointer-settings'].addEventListener('click', closeAllPopovers);
     el['btn-toggle-speaker'].addEventListener('click', toggleSpeaker);
+    el['btn-toggle-fullscreen'].addEventListener('click', () => setFullscreenUi(!state.isFullscreenUi));
+    el['btn-menu-fullscreen'].addEventListener('click', () => setFullscreenUi(true));
+    el['btn-exit-fullscreen'].addEventListener('click', () => setFullscreenUi(false));
+    el['btn-menu-settings'].addEventListener('click', () => {
+      closeAllPopovers();
+      openSettingsModal();
+    });
+    el['btn-clear-pointers'].addEventListener('click', () => clearAllPointers(true));
     el['btn-end-call'].addEventListener('click', endCall);
+
+    // マーカー種類・色・消去時間切替
+    el['pointer-shape-group'].addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.pop-chip');
+      if (!btn || !btn.dataset.shape) return;
+      state.settings.pointerShape = btn.dataset.shape;
+      saveSettingsToStorage();
+      syncPointerSettingsUI();
+    });
+    el['pointer-color-group'].addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.color-swatch');
+      if (!btn || !btn.dataset.color) return;
+      state.settings.pointerColor = btn.dataset.color;
+      saveSettingsToStorage();
+      syncPointerSettingsUI();
+    });
+    el['pointer-duration-group'].addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.pop-chip');
+      if (!btn || btn.dataset.duration === undefined) return;
+      state.settings.pointerDurationMs = Number(btn.dataset.duration);
+      saveSettingsToStorage();
+      syncPointerSettingsUI();
+    });
 
     // 音声メモ・記録モーダル
     el['btn-open-minutes'].addEventListener('click', () => {
+      closeAllPopovers();
       switchMinutesTab('tab-minutes');
       openModal('minutes-modal');
     });
