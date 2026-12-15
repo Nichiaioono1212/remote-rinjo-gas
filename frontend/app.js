@@ -86,6 +86,10 @@
     forceShowSiteSelector: false,
     inviteHasSideParam: false,
     showInviteOptions: false,
+    roomVisibility: 'site',
+    targetEmpId: '',
+    targetEmpName: '',
+    showAllWaitingRooms: false,
     waitingRoomsTimerId: null,
     activeRooms: [],
   };
@@ -103,6 +107,7 @@
       'btn-open-settings-lobby',
       'settings-badge-lobby',
       'waiting-rooms-card',
+      'btn-toggle-room-scope',
       'btn-refresh-rooms',
       'waiting-rooms-list',
       'waiting-rooms-empty',
@@ -130,6 +135,8 @@
       'select-user-name',
       'input-user-name',
       'create-side-group',
+      'select-room-visibility',
+      'select-target-employee',
       'btn-create-room',
       'join-side-group',
       'input-room-id',
@@ -960,7 +967,9 @@
       console.log('Peer open:', id);
       if (role === 'host') {
         setConnectionStatus('waiting', '相手待機中');
-        if (state.settings.gasUrl) {
+        if (state.roomVisibility === 'private') {
+          showToast('ルームを作成しました（非公開：招待URLでのみ参加可能）');
+        } else if (state.settings.gasUrl) {
           showToast('ルームを作成しました。待機中リストにも表示されます。');
           postToGas({
             action: 'register_room',
@@ -969,6 +978,9 @@
             sitePageId: state.selectedSitePageId,
             hostName: state.userName,
             hostSide: state.side,
+            visibility: state.roomVisibility,
+            targetEmpId: state.targetEmpId,
+            targetEmpName: state.targetEmpName,
             status: 'waiting',
           }).catch((e) => {
             console.warn('ルーム登録エラー:', e.message);
@@ -2496,6 +2508,28 @@
 
       selectEl.classList.remove('hidden');
     });
+
+    // 待機表示の個人指定先リストも更新
+    const targetEmpEl = el['select-target-employee'];
+    if (targetEmpEl) {
+      const prevTarget = targetEmpEl.value;
+      targetEmpEl.innerHTML = '';
+      const defOpt = document.createElement('option');
+      defOpt.value = '';
+      defOpt.textContent = '-- 通知先の相手（社員）を選択 --';
+      targetEmpEl.appendChild(defOpt);
+      state.masterEmployees.forEach((emp) => {
+        const opt = document.createElement('option');
+        opt.value = emp.id;
+        opt.textContent = emp.role ? emp.name + '（' + emp.role + '）' : emp.name;
+        opt.dataset.empName = emp.name;
+        targetEmpEl.appendChild(opt);
+      });
+      if (prevTarget && state.masterEmployees.some((e) => e.id === prevTarget)) {
+        targetEmpEl.value = prevTarget;
+      }
+    }
+
     syncLobbyVisibility();
   }
 
@@ -2546,6 +2580,20 @@
       const hasInviteEmpSelect = state.masterEmployees.length > 0;
       const isManualInviteEmp = el['invite-select-user-name'].value === '__MANUAL__';
       el['invite-user-name'].classList.toggle('hidden', hasInviteEmpSelect && !isManualInviteEmp);
+    }
+
+    // 4. ルーム公開範囲（個人指定時は相手社員プルダウンを表示）
+    const vis = el['select-room-visibility'] ? el['select-room-visibility'].value : 'site';
+    state.roomVisibility = vis;
+    if (el['select-target-employee']) {
+      el['select-target-employee'].classList.toggle('hidden', vis !== 'person');
+    }
+
+    // 5. 待機ルーム一覧の絞り込みトグル（個人認証時は「対象のみ」／「全表示」を切り替え可能）
+    if (el['btn-toggle-room-scope']) {
+      el['btn-toggle-room-scope'].classList.toggle('hidden', !state.isPersonalAuth);
+      el['btn-toggle-room-scope'].classList.toggle('is-active', state.showAllWaitingRooms);
+      el['btn-toggle-room-scope'].textContent = state.showAllWaitingRooms ? 'すべて表示中' : '担当・自分宛て';
     }
   }
 
@@ -2611,15 +2659,33 @@
     const emptyEl = el['waiting-rooms-empty'];
     listEl.innerHTML = '';
 
-    if (state.activeRooms.length === 0) {
+    const personalSiteSet = new Set(state.personalSiteIds || []);
+    const myEmpId = state.selectedEmployeePageId || '';
+    const visibleRooms = state.activeRooms.filter((room) => {
+      if (!state.isPersonalAuth || state.showAllWaitingRooms) return true;
+      const vis = room.visibility || 'site';
+      if (vis === 'person') {
+        return Boolean(myEmpId && (room.targetEmpId === myEmpId || room.hostEmpId === myEmpId));
+      }
+      if (vis === 'all') return true;
+      // 'site': 担当現場と一致、または自分が作成したルーム、または担当現場未設定時はすべて表示
+      if (myEmpId && room.hostEmpId === myEmpId) return true;
+      if (personalSiteSet.size === 0) return true;
+      return Boolean(room.sitePageId && personalSiteSet.has(room.sitePageId));
+    });
+
+    if (visibleRooms.length === 0) {
       cardEl.classList.add('is-empty');
+      emptyEl.textContent = state.activeRooms.length > 0 && state.isPersonalAuth && !state.showAllWaitingRooms
+        ? '担当現場・自分宛ての待機ルームはありません（他現場 ' + state.activeRooms.length + '件）'
+        : '待機中のルームはありません（自動更新中）';
       emptyEl.classList.remove('hidden');
       return;
     }
     cardEl.classList.remove('is-empty');
     emptyEl.classList.add('hidden');
 
-    state.activeRooms.forEach((room) => {
+    visibleRooms.forEach((room) => {
       const item = document.createElement('div');
       item.className = 'waiting-room-item';
 
@@ -2639,6 +2705,17 @@
       siteSpan.textContent = room.siteName || '未指定現場';
 
       head.appendChild(pill);
+      if (room.visibility === 'person') {
+        const scopePill = document.createElement('span');
+        scopePill.className = 'room-scope-pill is-person';
+        scopePill.textContent = room.targetEmpId === myEmpId ? '👤 あなた宛て' : '👤 ' + (room.targetEmpName || '個人指定');
+        head.appendChild(scopePill);
+      } else if (room.visibility === 'all') {
+        const scopePill = document.createElement('span');
+        scopePill.className = 'room-scope-pill';
+        scopePill.textContent = '🌐 全公開';
+        head.appendChild(scopePill);
+      }
       head.appendChild(siteSpan);
 
       const isOfficeHost = room.hostSide === 'office';
@@ -2732,8 +2809,23 @@
       el['select-site-name'].focus();
     });
 
-    // 待機中ルーム一覧更新
+    // 待機中ルーム一覧更新・表示範囲切替
+    el['btn-toggle-room-scope'].addEventListener('click', () => {
+      state.showAllWaitingRooms = !state.showAllWaitingRooms;
+      syncLobbyVisibility();
+      renderWaitingRooms();
+    });
     el['btn-refresh-rooms'].addEventListener('click', () => loadWaitingRooms(true));
+
+    // ルーム公開範囲（現場別 / 個人指定 / 全員 / 非公開）
+    el['select-room-visibility'].addEventListener('change', () => {
+      syncLobbyVisibility();
+    });
+    el['select-target-employee'].addEventListener('change', (ev) => {
+      const opt = ev.target.selectedOptions[0];
+      state.targetEmpId = ev.target.value;
+      state.targetEmpName = (opt && opt.dataset.empName) ? opt.dataset.empName : '';
+    });
 
     // 現場・社員マスタ選択連動
     el['btn-reload-masters'].addEventListener('click', () => loadMasterOptions(true));
@@ -2809,6 +2901,12 @@
       const siteName = el['input-site-name'].value.trim() || '未指定現場';
       const userName = el['input-user-name'].value.trim() || '山田太郎';
       const side = getSelectedSide('create-side-group', 'field');
+      state.roomVisibility = el['select-room-visibility'] ? el['select-room-visibility'].value : 'site';
+      if (state.roomVisibility === 'person' && !state.targetEmpId) {
+        showToast('「特定の個人を指定」を選んだ場合は通知先の相手を選択してください。', 'warn');
+        el['select-target-employee'].focus();
+        return;
+      }
       const roomId = generateRoomId();
       startSession('host', roomId, siteName, userName, side);
     });

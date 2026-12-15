@@ -242,7 +242,7 @@ function doPost(e) {
         return createJsonResponse_(handleGetMasterOptions_(config));
 
       case 'register_room':
-        return createJsonResponse_(handleRegisterRoom_(payload));
+        return createJsonResponse_(handleRegisterRoom_(payload, auth));
 
       case 'update_room_status':
         return createJsonResponse_(handleUpdateRoomStatus_(payload));
@@ -251,7 +251,7 @@ function doPost(e) {
         return createJsonResponse_(handleUnregisterRoom_(payload));
 
       case 'list_rooms':
-        return createJsonResponse_(handleListRooms_());
+        return createJsonResponse_(handleListRooms_(auth));
 
       case 'save_snapshot':
         return createJsonResponse_(handleSaveSnapshot_(config, payload));
@@ -1285,9 +1285,19 @@ function saveActiveRooms_(list) {
   cache.put(ACTIVE_ROOMS_CACHE_KEY, JSON.stringify(list), 3600);
 }
 
-function handleRegisterRoom_(payload) {
+function handleRegisterRoom_(payload, auth) {
   const roomId = sanitizeText_(payload.roomId || '', 60);
   if (!roomId) throw new Error('roomId が空です。');
+
+  const rawVis = String(payload.visibility || 'site').trim();
+  const visibility = (rawVis === 'person' || rawVis === 'all' || rawVis === 'private') ? rawVis : 'site';
+  if (visibility === 'private') {
+    return { ok: true, skipped: true };
+  }
+
+  const targetEmpId = extractNotionId_(payload.targetEmpId || '');
+  const targetEmpName = sanitizeText_(payload.targetEmpName || '', 40);
+  const hostEmpId = (auth && auth.employee && auth.employee.id) ? auth.employee.id : '';
 
   const now = Date.now();
   const timeStr = Utilities.formatDate(new Date(now), 'Asia/Tokyo', 'HH:mm');
@@ -1297,6 +1307,10 @@ function handleRegisterRoom_(payload) {
     sitePageId: sanitizeText_(payload.sitePageId || '', 64),
     hostName: sanitizeText_(payload.hostName || '山田太郎', 40),
     hostSide: payload.hostSide === 'office' ? 'office' : 'field',
+    hostEmpId: hostEmpId,
+    visibility: visibility,
+    targetEmpId: targetEmpId,
+    targetEmpName: targetEmpName,
     status: payload.status === 'connected' ? 'connected' : 'waiting',
     startedTimeStr: timeStr,
     updatedAt: now,
@@ -1353,8 +1367,17 @@ function handleUnregisterRoom_(payload) {
   return { ok: true };
 }
 
-function handleListRooms_() {
-  const list = loadActiveRooms_();
+function handleListRooms_(auth) {
+  const viewerEmpId = (auth && auth.employee && auth.employee.id) ? auth.employee.id : '';
+  const list = loadActiveRooms_().filter(function (r) {
+    const vis = r.visibility || 'site';
+    if (vis === 'private') return false;
+    if (vis === 'person') {
+      if (!viewerEmpId) return false;
+      return r.targetEmpId === viewerEmpId || r.hostEmpId === viewerEmpId;
+    }
+    return true;
+  });
   return {
     ok: true,
     rooms: list,
