@@ -1634,7 +1634,7 @@
       } else {
         statusBar.className = 'master-status-bar is-warn';
         statusBar.textContent =
-          '現場_DB・社員_DBの選択肢が0件です。GASスクリプトプロパティに SITE_DATABASE_ID / EMPLOYEE_DATABASE_ID と NOTION_TOKEN を設定してください（このまま直接入力も可能です）。';
+          '現場_DB・社員_DBの選択肢が0件です。GASスクリプトプロパティに SITE_DATA_SOURCE_ID / EMPLOYEE_DATA_SOURCE_ID と NOTION_TOKEN を設定してください（このまま直接入力も可能です）。';
         statusBar.classList.remove('hidden');
       }
 

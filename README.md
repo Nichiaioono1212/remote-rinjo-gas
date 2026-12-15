@@ -69,9 +69,9 @@ remote-rinjo-gas/
 | `DRIVE_SHARE_ANYONE` | 任意 | `true` にすると保存した写真に「リンクを知っている全員が閲覧可」権限を付与します（未設定時は非公開／組織内管理）。 |
 | `SPREADSHEET_ID` | 任意 | 臨場記録・AI議事録を追記するGoogleスプレッドシートのID。シート（「臨場記録」「AI議事録」）とヘッダーは自動作成されます。 |
 | `NOTION_TOKEN` | 任意 | Notion Internal Integration のシークレットトークン。 |
-| `NOTION_DATABASE_ID` | 任意 | 臨場記録を登録するNotionデータベースID（該当DBに上記インテグレーションを「コネクト」しておく必要があります）。 |
-| `SITE_DATABASE_ID` | 任意 | 「現場」リレーション列を自動紐づけするための `現場_DB` のデータベースID（`工事名` / `略称` / `工事番号` で検索）。 |
-| `EMPLOYEE_DATABASE_ID` | 任意 | 「担当者」リレーション列を自動紐づけするための `社員_DB` のデータベースID（`氏名` で検索）。 |
+| `RECORD_DATA_SOURCE_ID` | 任意 | 臨場記録を登録するNotionデータソースID（該当DBへインテグレーションを接続必須。旧 `NOTION_DATABASE_ID` も互換読込）。 |
+| `SITE_DATA_SOURCE_ID` | 任意 | 「現場」リレーション列を自動紐づけするための `現場_DB` のデータソースID（旧 `SITE_DATABASE_ID` も互換読込）。 |
+| `EMPLOYEE_DATA_SOURCE_ID` | 任意 | 「担当者」リレーション列を自動紐づけするための `社員_DB` のデータソースID（旧 `EMPLOYEE_DATABASE_ID` も互換読込）。 |
 | `GEMINI_API_KEY` | 任意 | AI議事録要約機能を使う場合の Gemini API キー。 |
 | `GEMINI_MODEL` | 任意 | AI議事録要約で使用する Gemini モデル名（例：`gemini-2.5-flash` など利用可能なモデル名を指定）。 |
 

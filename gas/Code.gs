@@ -1,21 +1,23 @@
 /**
  * 建設現場向け「遠隔臨場・リモート指差し・証跡自動保存」Webアプリ
  * バックエンド API (Google Apps Script)
+ * Version: v1.3.0 (Notion API 2025-09-03 データソースAPI・スキルテンプレ準拠版)
  *
  * 必須・任意のスクリプトプロパティ（プロジェクトの設定 > スクリプト プロパティ）:
- * - DRIVE_ROOT_FOLDER_ID : [必須] 証拠写真を保存するGoogle Drive親フォルダID
- * - API_ACCESS_TOKEN     : [推奨] フロントエンドからのアクセス認証用パスコード
- * - DRIVE_SHARE_ANYONE   : [任意] "true" で保存ファイルにリンク閲覧権限を付与（デフォルト: false）
- * - SPREADSHEET_ID       : [任意] 臨場記録・議事録を保存するスプレッドシートID
- * - NOTION_TOKEN         : [任意] Notion Integration Token
- * - NOTION_DATABASE_ID   : [任意] 臨場記録を保存するNotionデータベースID
- * - SITE_DATABASE_ID     : [任意] 「現場」リレーション自動紐づけ用の現場_DB ID
- * - EMPLOYEE_DATABASE_ID : [任意] 「担当者」リレーション自動紐づけ用の社員_DB ID
- * - GEMINI_API_KEY       : [任意] AI議事録要約用のGemini APIキー
- * - GEMINI_MODEL         : [任意] 使用するGeminiモデル名（例: gemini-2.5-flash）
+ * - DRIVE_ROOT_FOLDER_ID     : [必須] 証拠写真を保存するGoogle Drive親フォルダID（URL貼付も可）
+ * - API_ACCESS_TOKEN         : [推奨] フロントエンドからのアクセス認証用パスコード
+ * - DRIVE_SHARE_ANYONE       : [任意] "true" で保存ファイルにリンク閲覧権限を付与（デフォルト: false）
+ * - SPREADSHEET_ID           : [任意] 臨場記録・議事録を保存するスプレッドシートID（URL貼付も可）
+ * - NOTION_TOKEN             : [任意] Notion Integration Token
+ * - RECORD_DATA_SOURCE_ID    : [任意] 臨場記録を保存するNotionデータソースID（旧 NOTION_DATABASE_ID も互換読込）
+ * - SITE_DATA_SOURCE_ID      : [任意] 「現場」リレーション自動紐づけ用の現場_DBデータソースID（旧 SITE_DATABASE_ID も互換読込）
+ * - EMPLOYEE_DATA_SOURCE_ID  : [任意] 「担当者」リレーション自動紐づけ用の社員_DBデータソースID（旧 EMPLOYEE_DATABASE_ID も互換読込）
+ * - GEMINI_API_KEY           : [任意] AI議事録要約用のGemini APIキー
+ * - GEMINI_MODEL             : [任意] 使用するGeminiモデル名
  */
 
-const NOTION_API_VERSION = '2022-06-28';
+const NOTION_API_BASE = 'https://api.notion.com/v1';
+const NOTION_API_VERSION = '2025-09-03';
 const SHEET_NAME_SNAPSHOTS = '臨場記録';
 const SHEET_NAME_MINUTES = 'AI議事録';
 
@@ -35,14 +37,14 @@ function extractGoogleId_(val) {
 }
 
 /**
- * NotionのURLまたはIDから32桁IDを抽出
+ * NotionのURL・collection://・UUID文字列からUUID/32桁IDを抽出
  */
 function extractNotionId_(val) {
   const s = String(val || '').trim();
   if (!s) return '';
   const clean = s.split('?')[0];
-  const hexMatch = clean.match(/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/);
-  return hexMatch ? hexMatch[1] : s;
+  const uuidMatch = clean.match(/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32})/);
+  return uuidMatch ? uuidMatch[1] : s;
 }
 
 /**
@@ -56,9 +58,15 @@ function getConfig_() {
     driveShareAnyone: (props.getProperty('DRIVE_SHARE_ANYONE') || '').trim().toLowerCase() === 'true',
     spreadsheetId: extractGoogleId_(props.getProperty('SPREADSHEET_ID')),
     notionToken: (props.getProperty('NOTION_TOKEN') || '').trim(),
-    notionDatabaseId: extractNotionId_(props.getProperty('NOTION_DATABASE_ID')),
-    siteDatabaseId: extractNotionId_(props.getProperty('SITE_DATABASE_ID')),
-    employeeDatabaseId: extractNotionId_(props.getProperty('EMPLOYEE_DATABASE_ID')),
+    recordDataSourceId: extractNotionId_(
+      props.getProperty('RECORD_DATA_SOURCE_ID') || props.getProperty('NOTION_DATABASE_ID')
+    ),
+    siteDataSourceId: extractNotionId_(
+      props.getProperty('SITE_DATA_SOURCE_ID') || props.getProperty('SITE_DATABASE_ID')
+    ),
+    employeeDataSourceId: extractNotionId_(
+      props.getProperty('EMPLOYEE_DATA_SOURCE_ID') || props.getProperty('EMPLOYEE_DATABASE_ID')
+    ),
     geminiApiKey: (props.getProperty('GEMINI_API_KEY') || '').trim(),
     geminiModel: (props.getProperty('GEMINI_MODEL') || '').trim(),
   };
@@ -84,7 +92,6 @@ function verifyAccessToken_(config, providedToken) {
   if (!input || input.length !== config.apiAccessToken.length) {
     return false;
   }
-  // 定数時間風の比較
   let diff = 0;
   for (let i = 0; i < input.length; i++) {
     diff |= input.charCodeAt(i) ^ config.apiAccessToken.charCodeAt(i);
@@ -102,11 +109,12 @@ function doGet(e) {
     return createJsonResponse_({
       ok: true,
       service: 'remote-rinjo-gas-api',
+      version: 'v1.3.0',
       timestamp: new Date().toISOString(),
       configured: {
         drive: Boolean(config.driveRootFolderId),
         spreadsheet: Boolean(config.spreadsheetId),
-        notion: Boolean(config.notionToken && config.notionDatabaseId),
+        notion: Boolean(config.notionToken && config.recordDataSourceId),
         gemini: Boolean(config.geminiApiKey && config.geminiModel),
         authRequired: Boolean(config.apiAccessToken),
       },
@@ -209,27 +217,27 @@ function handleTestConnection_(config) {
     }
   }
 
-  if (config.notionToken && config.notionDatabaseId) {
+  if (config.notionToken && config.recordDataSourceId) {
     try {
-      const db = fetchNotionDatabase_(config, config.notionDatabaseId);
-      const dbTitle = (db.title || []).map(function (t) { return t.plain_text; }).join('') || '名称未設定DB';
+      const ds = fetchNotionDataSource_(config, config.recordDataSourceId);
+      const dbTitle = (ds.title || []).map(function (t) { return t.plain_text; }).join('') || '名称未設定DB';
       let extra = '';
-      if (config.siteDatabaseId) {
-        const siteDb = fetchNotionDatabase_(config, config.siteDatabaseId);
-        const siteTitle = (siteDb.title || []).map(function (t) { return t.plain_text; }).join('') || '現場_DB';
+      if (config.siteDataSourceId) {
+        const siteDs = fetchNotionDataSource_(config, config.siteDataSourceId);
+        const siteTitle = (siteDs.title || []).map(function (t) { return t.plain_text; }).join('') || '現場_DB';
         extra += ' / 現場紐づけ: ' + siteTitle;
       }
-      if (config.employeeDatabaseId) {
-        const empDb = fetchNotionDatabase_(config, config.employeeDatabaseId);
-        const empTitle = (empDb.title || []).map(function (t) { return t.plain_text; }).join('') || '社員_DB';
+      if (config.employeeDataSourceId) {
+        const empDs = fetchNotionDataSource_(config, config.employeeDataSourceId);
+        const empTitle = (empDs.title || []).map(function (t) { return t.plain_text; }).join('') || '社員_DB';
         extra += ' / 担当者紐づけ: ' + empTitle;
       }
-      checks.notion = { ok: true, message: '接続OK（DB名: ' + dbTitle + extra + '）' };
+      checks.notion = { ok: true, message: '接続OK（データソース: ' + dbTitle + extra + '）' };
     } catch (err) {
       checks.notion = { ok: false, message: 'Notion接続エラー: ' + err.message };
     }
-  } else if (config.notionToken || config.notionDatabaseId) {
-    checks.notion = { ok: false, message: 'NOTION_TOKEN と NOTION_DATABASE_ID の両方が必要です。' };
+  } else if (config.notionToken || config.recordDataSourceId) {
+    checks.notion = { ok: false, message: 'NOTION_TOKEN と RECORD_DATA_SOURCE_ID の両方が必要です。' };
   }
 
   if (config.geminiApiKey && config.geminiModel) {
@@ -302,7 +310,7 @@ function handleSaveSnapshot_(config, payload) {
 
   // 2. Notion登録（設定されている場合）
   let notionPageUrl = '';
-  if (config.notionToken && config.notionDatabaseId) {
+  if (config.notionToken && config.recordDataSourceId) {
     try {
       const notionRes = createNotionSnapshotPage_(config, {
         timestampIso: now.toISOString(),
@@ -427,7 +435,7 @@ function handleSummarizeMeeting_(config, payload) {
 
   // Notion保存（任意）
   let notionPageUrl = '';
-  if (config.notionToken && config.notionDatabaseId) {
+  if (config.notionToken && config.recordDataSourceId) {
     try {
       const notionRes = createNotionMinutesPage_(config, {
         timestampIso: now.toISOString(),
@@ -479,7 +487,7 @@ function handleSummarizeMeeting_(config, payload) {
 }
 
 /**
- * Gemini API 呼び出し
+ * Gemini API 呼び出し（429/5xx一時エラー時リトライ対応）
  */
 function callGeminiApi_(apiKey, modelName, promptText) {
   const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/'
@@ -499,29 +507,32 @@ function callGeminiApi_(apiKey, modelName, promptText) {
     },
   };
 
-  const res = UrlFetchApp.fetch(endpoint, {
-    method: 'post',
-    contentType: 'application/json',
-    payload: JSON.stringify(reqBody),
-    muteHttpExceptions: true,
-  });
-
-  const code = res.getResponseCode();
-  const bodyText = res.getContentText();
-  if (code < 200 || code >= 300) {
-    throw new Error('Gemini APIエラー (HTTP ' + code + '): ' + bodyText.slice(0, 300));
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) Utilities.sleep(1000 * attempt);
+    const res = UrlFetchApp.fetch(endpoint, {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify(reqBody),
+      muteHttpExceptions: true,
+    });
+    const code = res.getResponseCode();
+    const bodyText = res.getContentText();
+    if (code >= 200 && code < 300) {
+      const json = JSON.parse(bodyText);
+      const candidates = json.candidates || [];
+      if (!candidates.length || !candidates[0].content || !candidates[0].content.parts) {
+        throw new Error('Gemini APIから有効な要約テキストが返却されませんでした。');
+      }
+      return candidates[0].content.parts
+        .map(function (p) { return p.text || ''; })
+        .join('\n')
+        .trim();
+    }
+    lastErr = new Error('Gemini APIエラー (HTTP ' + code + '): ' + bodyText.slice(0, 300));
+    if (code !== 429 && code < 500) break;
   }
-
-  const json = JSON.parse(bodyText);
-  const candidates = json.candidates || [];
-  if (!candidates.length || !candidates[0].content || !candidates[0].content.parts) {
-    throw new Error('Gemini APIから有効な要約テキストが返却されませんでした。');
-  }
-
-  return candidates[0].content.parts
-    .map(function (p) { return p.text || ''; })
-    .join('\n')
-    .trim();
+  throw lastErr;
 }
 
 /**
@@ -536,76 +547,147 @@ function getOrCreateSubFolder_(parentFolder, folderName) {
 }
 
 /**
- * スプレッドシート（臨場記録シート）追記
+ * Sheets 数式注入防止（=, +, -, @ で始まる文字列を無害化）
+ */
+function sanitizeSheetCell_(val) {
+  if (typeof val === 'number' || typeof val === 'boolean') return val;
+  const s = String(val === undefined || val === null ? '' : val);
+  if (/^[=+\-@]/.test(s)) {
+    return "'" + s;
+  }
+  return s;
+}
+
+/**
+ * スプレッドシート（臨場記録シート）追記（LockServiceによる排他制御）
  */
 function appendSnapshotToSheet_(spreadsheetId, rowValues) {
-  const ss = SpreadsheetApp.openById(spreadsheetId);
-  let sheet = ss.getSheetByName(SHEET_NAME_SNAPSHOTS);
-  if (!sheet) {
-    sheet = ss.insertSheet(SHEET_NAME_SNAPSHOTS);
-    sheet.appendRow([
-      '記録日時',
-      'ルーム番号',
-      '現場名',
-      '撮影者',
-      '立場',
-      '種別',
-      'コメント・指示内容',
-      '指差しマーカー',
-      'ファイル名',
-      'Google Drive画像URL',
-      'NotionページURL',
-    ]);
-    sheet.getRange(1, 1, 1, 11).setFontWeight('bold').setBackground('#e2e8f0');
-    sheet.setFrozenRows(1);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const ss = SpreadsheetApp.openById(spreadsheetId);
+    let sheet = ss.getSheetByName(SHEET_NAME_SNAPSHOTS);
+    if (!sheet) {
+      sheet = ss.insertSheet(SHEET_NAME_SNAPSHOTS);
+      sheet.appendRow([
+        '記録日時',
+        'ルーム番号',
+        '現場名',
+        '撮影者',
+        '立場',
+        '種別',
+        'コメント・指示内容',
+        '指差しマーカー',
+        'ファイル名',
+        'Google Drive画像URL',
+        'NotionページURL',
+      ]);
+      sheet.getRange(1, 1, 1, 11).setFontWeight('bold').setBackground('#e2e8f0');
+      sheet.setFrozenRows(1);
+    }
+    sheet.appendRow(rowValues.map(sanitizeSheetCell_));
+  } finally {
+    lock.releaseLock();
   }
-  sheet.appendRow(rowValues);
 }
 
 /**
- * スプレッドシート（AI議事録シート）追記
+ * スプレッドシート（AI議事録シート）追記（LockServiceによる排他制御）
  */
 function appendMinutesToSheet_(spreadsheetId, rowValues) {
-  const ss = SpreadsheetApp.openById(spreadsheetId);
-  let sheet = ss.getSheetByName(SHEET_NAME_MINUTES);
-  if (!sheet) {
-    sheet = ss.insertSheet(SHEET_NAME_MINUTES);
-    sheet.appendRow([
-      '作成日時',
-      'ルーム番号',
-      '現場名',
-      '参加者',
-      '撮影枚数',
-      'AI議事録要約',
-      '音声メモ原文',
-      'NotionページURL',
-    ]);
-    sheet.getRange(1, 1, 1, 8).setFontWeight('bold').setBackground('#e2e8f0');
-    sheet.setFrozenRows(1);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const ss = SpreadsheetApp.openById(spreadsheetId);
+    let sheet = ss.getSheetByName(SHEET_NAME_MINUTES);
+    if (!sheet) {
+      sheet = ss.insertSheet(SHEET_NAME_MINUTES);
+      sheet.appendRow([
+        '作成日時',
+        'ルーム番号',
+        '現場名',
+        '参加者',
+        '撮影枚数',
+        'AI議事録要約',
+        '音声メモ原文',
+        'NotionページURL',
+      ]);
+      sheet.getRange(1, 1, 1, 8).setFontWeight('bold').setBackground('#e2e8f0');
+      sheet.setFrozenRows(1);
+    }
+    sheet.appendRow(rowValues.map(sanitizeSheetCell_));
+  } finally {
+    lock.releaseLock();
   }
-  sheet.appendRow(rowValues);
 }
 
 /**
- * Notion DBスキーマ取得
+ * Notion API 共通呼び出し（2025-09-03 + 429/5xxリトライ対応）
  */
-function fetchNotionDatabase_(config, databaseId) {
-  const targetId = databaseId || config.notionDatabaseId;
-  const url = 'https://api.notion.com/v1/databases/' + encodeURIComponent(targetId);
-  const res = UrlFetchApp.fetch(url, {
-    method: 'get',
+function notionRequest_(config, path, method, payloadObj) {
+  const url = NOTION_API_BASE + path;
+  const options = {
+    method: method || 'get',
     headers: {
       Authorization: 'Bearer ' + config.notionToken,
       'Notion-Version': NOTION_API_VERSION,
     },
     muteHttpExceptions: true,
-  });
-  const code = res.getResponseCode();
-  const text = res.getContentText();
-  if (code < 200 || code >= 300) {
-    throw new Error('HTTP ' + code + ': ' + text.slice(0, 250));
+  };
+  if (payloadObj !== undefined) {
+    options.contentType = 'application/json';
+    options.payload = JSON.stringify(payloadObj);
   }
-  return JSON.parse(text);
+
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) {
+      Utilities.sleep(800 * Math.pow(2, attempt - 1));
+    }
+    const res = UrlFetchApp.fetch(url, options);
+    const code = res.getResponseCode();
+    const text = res.getContentText();
+    if (code >= 200 && code < 300) {
+      return JSON.parse(text);
+    }
+    lastErr = { code: code, text: text };
+    if (code !== 429 && code < 500) break;
+  }
+
+  const errMsg = lastErr
+    ? 'HTTP ' + lastErr.code + ': ' + lastErr.text.slice(0, 280)
+    : 'Notion API通信エラー';
+  const err = new Error(errMsg);
+  err.httpStatus = lastErr ? lastErr.code : 0;
+  throw err;
+}
+
+/**
+ * データベースIDが渡された場合もデータソースIDへ自動解決する
+ */
+function resolveDataSourceId_(config, idOrDbId) {
+  try {
+    const ds = notionRequest_(config, '/data_sources/' + encodeURIComponent(idOrDbId), 'get');
+    return { dataSourceId: ds.id || idOrDbId, meta: ds };
+  } catch (err) {
+    if (err.httpStatus === 404) {
+      // 旧仕様のデータベースIDが設定されていた場合は /databases/{id} から data_sources[0].id を解決
+      const db = notionRequest_(config, '/databases/' + encodeURIComponent(idOrDbId), 'get');
+      const dataSources = db.data_sources || [];
+      if (dataSources.length > 0 && dataSources[0].id) {
+        const ds = notionRequest_(config, '/data_sources/' + encodeURIComponent(dataSources[0].id), 'get');
+        return { dataSourceId: ds.id || dataSources[0].id, meta: ds };
+      }
+    }
+    throw err;
+  }
+}
+
+/**
+ * Notion データソーススキーマ取得
+ */
+function fetchNotionDataSource_(config, dataSourceId) {
+  return resolveDataSourceId_(config, dataSourceId || config.recordDataSourceId).meta;
 }
 
 /**
@@ -616,9 +698,10 @@ function handleGetMasterOptions_(config) {
   const employees = [];
   const warnings = [];
 
-  if (config.notionToken && config.siteDatabaseId) {
+  if (config.notionToken && config.siteDataSourceId) {
     try {
-      const pages = queryAllNotionDatabase_(config, config.siteDatabaseId, null, 200);
+      const resolvedSite = resolveDataSourceId_(config, config.siteDataSourceId);
+      const pages = queryAllNotionDataSource_(config, resolvedSite.dataSourceId, null, 200);
       pages.forEach(function (page) {
         const props = page.properties || {};
         const name = extractNotionPlainText_(props['工事名']);
@@ -649,9 +732,10 @@ function handleGetMasterOptions_(config) {
     }
   }
 
-  if (config.notionToken && config.employeeDatabaseId) {
+  if (config.notionToken && config.employeeDataSourceId) {
     try {
-      const pages = queryAllNotionDatabase_(config, config.employeeDatabaseId, null, 200);
+      const resolvedEmp = resolveDataSourceId_(config, config.employeeDataSourceId);
+      const pages = queryAllNotionDataSource_(config, resolvedEmp.dataSourceId, null, 200);
       pages.forEach(function (page) {
         const props = page.properties || {};
         const name = extractNotionPlainText_(props['氏名']);
@@ -680,10 +764,10 @@ function handleGetMasterOptions_(config) {
 }
 
 /**
- * Notion DB全件クエリ（ページネーション対応）
+ * Notion データソース全件クエリ（2025-09-03 ページネーション対応）
  */
-function queryAllNotionDatabase_(config, databaseId, filterObj, maxItems) {
-  const url = 'https://api.notion.com/v1/databases/' + encodeURIComponent(databaseId) + '/query';
+function queryAllNotionDataSource_(config, dataSourceId, filterObj, maxItems) {
+  const path = '/data_sources/' + encodeURIComponent(dataSourceId) + '/query';
   const all = [];
   let startCursor = null;
   const limit = maxItems || 200;
@@ -693,22 +777,7 @@ function queryAllNotionDatabase_(config, databaseId, filterObj, maxItems) {
     if (filterObj) payload.filter = filterObj;
     if (startCursor) payload.start_cursor = startCursor;
 
-    const res = UrlFetchApp.fetch(url, {
-      method: 'post',
-      contentType: 'application/json',
-      headers: {
-        Authorization: 'Bearer ' + config.notionToken,
-        'Notion-Version': NOTION_API_VERSION,
-      },
-      payload: JSON.stringify(payload),
-      muteHttpExceptions: true,
-    });
-    const code = res.getResponseCode();
-    const text = res.getContentText();
-    if (code < 200 || code >= 300) {
-      throw new Error('Query HTTP ' + code + ': ' + text.slice(0, 250));
-    }
-    const json = JSON.parse(text);
+    const json = notionRequest_(config, path, 'post', payload);
     const results = json.results || [];
     for (let i = 0; i < results.length; i++) {
       all.push(results[i]);
@@ -734,42 +803,28 @@ function extractNotionPlainText_(prop) {
 }
 
 /**
- * Notion DBクエリ共通ヘルパー
+ * Notion データソースクエリ共通ヘルパー
  */
-function queryNotionDatabase_(config, databaseId, filterObj, pageSize) {
-  const url = 'https://api.notion.com/v1/databases/' + encodeURIComponent(databaseId) + '/query';
+function queryNotionDataSource_(config, dataSourceId, filterObj, pageSize) {
+  const path = '/data_sources/' + encodeURIComponent(dataSourceId) + '/query';
   const payload = { page_size: pageSize || 10 };
   if (filterObj) {
     payload.filter = filterObj;
   }
-  const res = UrlFetchApp.fetch(url, {
-    method: 'post',
-    contentType: 'application/json',
-    headers: {
-      Authorization: 'Bearer ' + config.notionToken,
-      'Notion-Version': NOTION_API_VERSION,
-    },
-    payload: JSON.stringify(payload),
-    muteHttpExceptions: true,
-  });
-  const code = res.getResponseCode();
-  const text = res.getContentText();
-  if (code < 200 || code >= 300) {
-    throw new Error('Query HTTP ' + code + ': ' + text.slice(0, 250));
-  }
-  return JSON.parse(text).results || [];
+  return notionRequest_(config, path, 'post', payload).results || [];
 }
 
 /**
  * 現場名から 現場_DB のページIDを自動検索
  */
 function findNotionSitePageId_(config, siteName) {
-  if (!config.siteDatabaseId || !siteName || siteName === '未指定現場') {
+  if (!config.siteDataSourceId || !siteName || siteName === '未指定現場') {
     return null;
   }
   try {
+    const resolved = resolveDataSourceId_(config, config.siteDataSourceId);
     const keyword = String(siteName).trim();
-    const results = queryNotionDatabase_(config, config.siteDatabaseId, {
+    const results = queryNotionDataSource_(config, resolved.dataSourceId, {
       or: [
         { property: '工事名', title: { contains: keyword } },
         { property: '略称', rich_text: { contains: keyword } },
@@ -787,9 +842,17 @@ function findNotionSitePageId_(config, siteName) {
  * 撮影者名・参加者名から 社員_DB のページID配列を自動検索
  */
 function findNotionEmployeePageIds_(config, nameInput) {
-  if (!config.employeeDatabaseId || !nameInput) {
+  if (!config.employeeDataSourceId || !nameInput) {
     return [];
   }
+  let resolvedId;
+  try {
+    resolvedId = resolveDataSourceId_(config, config.employeeDataSourceId).dataSourceId;
+  } catch (err) {
+    console.warn('社員_DB解決をスキップしました:', err.message);
+    return [];
+  }
+
   const names = String(nameInput)
     .split(/[/／,、]/)
     .map(function (s) {
@@ -801,7 +864,7 @@ function findNotionEmployeePageIds_(config, nameInput) {
   names.forEach(function (name) {
     try {
       const compact = name.replace(/\s+/g, '');
-      const results = queryNotionDatabase_(config, config.employeeDatabaseId, {
+      const results = queryNotionDataSource_(config, resolvedId, {
         or: [
           { property: '氏名', title: { contains: name } },
           { property: '氏名', title: { contains: compact } },
@@ -820,11 +883,10 @@ function findNotionEmployeePageIds_(config, nameInput) {
 /**
  * Notion DBの既存プロパティ定義に合わせて安全にプロパティを組み立てる
  */
-function buildAdaptiveNotionProperties_(dbMeta, titleValue, fields) {
-  const dbProps = dbMeta.properties || {};
+function buildAdaptiveNotionProperties_(dsMeta, titleValue, fields) {
+  const dbProps = dsMeta.properties || {};
   const result = {};
 
-  // タイトルプロパティを必ず特定してセット
   let titlePropName = null;
   Object.keys(dbProps).forEach(function (name) {
     if (dbProps[name] && dbProps[name].type === 'title') {
@@ -849,7 +911,6 @@ function buildAdaptiveNotionProperties_(dbMeta, titleValue, fields) {
     };
   }
 
-  // 任意プロパティの候補マッピング（DBに存在する列のみ設定）
   const mappings = [
     { names: ['現場名', 'Site'], value: fields.siteName, types: ['rich_text', 'select'] },
     { names: ['記録日時', '日時', '日付', 'Date'], value: fields.timestampIso, types: ['date'] },
@@ -901,13 +962,14 @@ function buildAdaptiveNotionProperties_(dbMeta, titleValue, fields) {
  * Notionへスナップショット証跡ページを作成
  */
 function createNotionSnapshotPage_(config, data) {
-  const dbMeta = fetchNotionDatabase_(config, config.notionDatabaseId);
+  const resolved = resolveDataSourceId_(config, config.recordDataSourceId);
+  const dsMeta = resolved.meta;
   const sitePageId = data.sitePageId || findNotionSitePageId_(config, data.siteName);
   const employeePageIds = data.employeePageId
     ? [data.employeePageId]
     : findNotionEmployeePageIds_(config, data.authorName);
   const titleText = '[' + data.category + '] ' + data.siteName + ' (' + data.timestampStr + ')';
-  const properties = buildAdaptiveNotionProperties_(dbMeta, titleText, {
+  const properties = buildAdaptiveNotionProperties_(dsMeta, titleText, {
     siteName: data.siteName,
     sitePageId: sitePageId,
     timestampIso: data.timestampIso,
@@ -977,18 +1039,19 @@ function createNotionSnapshotPage_(config, data) {
     },
   ];
 
-  return postNotionPage_(config, properties, children);
+  return postNotionPage_(config, resolved.dataSourceId, properties, children);
 }
 
 /**
  * NotionへAI議事録ページを作成
  */
 function createNotionMinutesPage_(config, data) {
-  const dbMeta = fetchNotionDatabase_(config, config.notionDatabaseId);
+  const resolved = resolveDataSourceId_(config, config.recordDataSourceId);
+  const dsMeta = resolved.meta;
   const sitePageId = data.sitePageId || findNotionSitePageId_(config, data.siteName);
   const employeePageIds = findNotionEmployeePageIds_(config, data.participants);
   const titleText = '[AI議事録] ' + data.siteName + ' (' + data.timestampStr + ')';
-  const properties = buildAdaptiveNotionProperties_(dbMeta, titleText, {
+  const properties = buildAdaptiveNotionProperties_(dsMeta, titleText, {
     siteName: data.siteName,
     sitePageId: sitePageId,
     timestampIso: data.timestampIso,
@@ -1017,7 +1080,6 @@ function createNotionMinutesPage_(config, data) {
     },
   ];
 
-  // 要約本文を段落分割して追加（Notion 1ブロック2000文字制限対策）
   splitTextChunks_(data.summary, 1800).forEach(function (chunk) {
     children.push({
       object: 'block',
@@ -1047,34 +1109,18 @@ function createNotionMinutesPage_(config, data) {
     });
   }
 
-  return postNotionPage_(config, properties, children);
+  return postNotionPage_(config, resolved.dataSourceId, properties, children);
 }
 
 /**
- * Notionページ作成API呼び出し
+ * Notionページ作成API呼び出し（2025-09-03 data_source_id 親指定）
  */
-function postNotionPage_(config, properties, children) {
-  const res = UrlFetchApp.fetch('https://api.notion.com/v1/pages', {
-    method: 'post',
-    contentType: 'application/json',
-    headers: {
-      Authorization: 'Bearer ' + config.notionToken,
-      'Notion-Version': NOTION_API_VERSION,
-    },
-    payload: JSON.stringify({
-      parent: { database_id: config.notionDatabaseId },
-      properties: properties,
-      children: children,
-    }),
-    muteHttpExceptions: true,
+function postNotionPage_(config, dataSourceId, properties, children) {
+  return notionRequest_(config, '/pages', 'post', {
+    parent: { type: 'data_source_id', data_source_id: dataSourceId },
+    properties: properties,
+    children: children,
   });
-
-  const code = res.getResponseCode();
-  const text = res.getContentText();
-  if (code < 200 || code >= 300) {
-    throw new Error('Notion APIエラー (HTTP ' + code + '): ' + text.slice(0, 300));
-  }
-  return JSON.parse(text);
 }
 
 /**
@@ -1115,7 +1161,7 @@ function sanitizeFileName_(str) {
 function runDiagnostic() {
   const config = getConfig_();
   const result = handleTestConnection_(config);
-  console.log('=== 遠隔臨場GASバックエンド診断結果 ===');
+  console.log('=== 遠隔臨場GASバックエンド診断結果 (v1.3.0) ===');
   console.log('API_ACCESS_TOKEN 設定: ' + (config.apiAccessToken ? '設定済み' : '未設定（認証なし）'));
   console.log('DRIVE_SHARE_ANYONE   : ' + String(config.driveShareAnyone));
   console.log('Drive      : ' + (result.checks.drive.ok ? '[OK] ' : '[NG] ') + result.checks.drive.message);
