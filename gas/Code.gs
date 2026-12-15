@@ -22,6 +22,7 @@ const SHEET_NAME_SNAPSHOTS = '臨場記録';
 const SHEET_NAME_MINUTES = 'AI議事録';
 const ACTIVE_ROOMS_CACHE_KEY = 'ACTIVE_RINJO_ROOMS_V1';
 const ROOM_TTL_MS = 30 * 60 * 1000; // 30分無通信で一覧から自動期限切れ
+const DEFAULT_PATROL_SCHEDULE_DS = '432def9d-5bfb-816c-9b29-000b1a3b0b22'; // 安全パトロール年間予定_DB
 
 /**
  * Google Drive / スプレッドシートのURLまたはIDからID部分を抽出
@@ -68,6 +69,9 @@ function getConfig_() {
     ),
     employeeDataSourceId: extractNotionId_(
       props.getProperty('EMPLOYEE_DATA_SOURCE_ID') || props.getProperty('EMPLOYEE_DATABASE_ID')
+    ),
+    patrolScheduleDataSourceId: extractNotionId_(
+      props.getProperty('PATROL_SCHEDULE_DATA_SOURCE_ID') || DEFAULT_PATROL_SCHEDULE_DS
     ),
     geminiApiKey: (props.getProperty('GEMINI_API_KEY') || '').trim(),
     geminiModel: (props.getProperty('GEMINI_MODEL') || '').trim(),
@@ -848,10 +852,39 @@ function handleGetMasterOptions_(config) {
     }
   }
 
+  // 本日の安全パトロール担当社員（安全パトロール年間予定_DB）
+  const todayPatrolEmployeeIds = [];
+  if (config.notionToken && config.patrolScheduleDataSourceId) {
+    try {
+      const todayJst = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
+      const resolvedSchedule = resolveDataSourceId_(config, config.patrolScheduleDataSourceId);
+      const schedulePages = queryAllNotionDataSource_(
+        config,
+        resolvedSchedule.dataSourceId,
+        { property: '実施予定日', date: { equals: todayJst } },
+        20
+      );
+      schedulePages.forEach(function (page) {
+        const props = page.properties || {};
+        const rels = (props['担当社員'] && Array.isArray(props['担当社員'].relation))
+          ? props['担当社員'].relation
+          : [];
+        rels.forEach(function (r) {
+          if (r && r.id && todayPatrolEmployeeIds.indexOf(r.id) === -1) {
+            todayPatrolEmployeeIds.push(r.id);
+          }
+        });
+      });
+    } catch (err) {
+      console.warn('安全パトロール年間予定_DB取得スキップ:', err.message);
+    }
+  }
+
   return {
     ok: true,
     sites: sites,
     employees: employees,
+    todayPatrolEmployeeIds: todayPatrolEmployeeIds,
     warnings: warnings,
   };
 }

@@ -81,6 +81,7 @@
     // マスタ選択肢（現場_DB / 社員_DB）
     masterSites: [],
     masterEmployees: [],
+    todayPatrolEmployeeIds: [],
     selectedSitePageId: '',
     selectedEmployeePageId: '',
     personalSiteIds: [],
@@ -342,14 +343,73 @@
     });
   }
 
-  function bindSideToggleGroup(groupId) {
+  function bindSideToggleGroup(groupId, onChange) {
     const group = el[groupId];
     if (!group) return;
     group.querySelectorAll('.side-toggle-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         setSelectedSide(groupId, btn.dataset.side);
+        if (typeof onChange === 'function') onChange(btn.dataset.side);
       });
     });
+  }
+
+  function applyVisibilityDefaultsForSide(side) {
+    const visSelect = el['select-room-visibility'];
+    if (!visSelect) return;
+    const isField = side === 'field';
+    const prevVal = visSelect.value;
+    visSelect.innerHTML = '';
+
+    const options = isField
+      ? [
+          { value: 'person', label: '👤 担当者個人を指定' },
+          { value: 'all', label: '🌐 全員に公開' },
+          { value: 'private', label: '🔒 一覧に出さない（URLのみ）' },
+        ]
+      : [
+          { value: 'site', label: '🏗️ この現場の担当者' },
+          { value: 'person', label: '👤 担当者個人を指定' },
+          { value: 'all', label: '🌐 全員に公開' },
+          { value: 'private', label: '🔒 一覧に出さない（URLのみ）' },
+        ];
+
+    options.forEach((o) => {
+      const opt = document.createElement('option');
+      opt.value = o.value;
+      opt.textContent = o.label;
+      visSelect.appendChild(opt);
+    });
+
+    if (isField) {
+      visSelect.value = (prevVal === 'all' || prevVal === 'private') ? prevVal : 'person';
+    } else {
+      visSelect.value = (prevVal === 'person' || prevVal === 'all' || prevVal === 'private') ? prevVal : 'site';
+    }
+    syncLobbyVisibility();
+  }
+
+  function applyTodayPatrolTargetIfChecked() {
+    if (!el['chk-patrol-mode'] || !el['chk-patrol-mode'].checked) return;
+    const visSelect = el['select-room-visibility'];
+    const targetEl = el['select-target-employee'];
+    if (!visSelect || !targetEl) return;
+
+    const myId = state.selectedEmployeePageId || '';
+    const candidates = Array.isArray(state.todayPatrolEmployeeIds) ? state.todayPatrolEmployeeIds : [];
+    const pickedId = candidates.find((id) => id && id !== myId) || candidates[0] || '';
+
+    visSelect.value = 'person';
+    if (pickedId && state.masterEmployees.some((e) => e.id === pickedId)) {
+      targetEl.value = pickedId;
+      const opt = targetEl.selectedOptions[0];
+      state.targetEmpId = pickedId;
+      state.targetEmpName = (opt && opt.dataset && opt.dataset.empName) ? opt.dataset.empName : '';
+      showToast('本日の安全パトロール担当者（' + (state.targetEmpName || '選択済み') + '）を自動選択しました');
+    } else {
+      showToast('安全パトロールモードON（本日の予定担当者が未登録のため相手を選択してください）', 'warn');
+    }
+    syncLobbyVisibility();
   }
 
   function getSelectedPurpose() {
@@ -405,8 +465,10 @@
     } else {
       // スマホは現場側、PCは会社側をデフォルト選択して迷いを減らす
       const isMobileLike = window.innerWidth <= 760 || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-      setSelectedSide('create-side-group', isMobileLike ? 'field' : 'office');
-      setSelectedSide('join-side-group', isMobileLike ? 'field' : 'office');
+      const defaultSide = isMobileLike ? 'field' : 'office';
+      setSelectedSide('create-side-group', defaultSide);
+      setSelectedSide('join-side-group', defaultSide);
+      applyVisibilityDefaultsForSide(defaultSide);
     }
     syncLobbyVisibility();
 
@@ -2464,9 +2526,11 @@
       const res = await postToGas({ action: 'get_master_options' });
       state.masterSites = Array.isArray(res.sites) ? res.sites : [];
       state.masterEmployees = Array.isArray(res.employees) ? res.employees : [];
+      state.todayPatrolEmployeeIds = Array.isArray(res.todayPatrolEmployeeIds) ? res.todayPatrolEmployeeIds : [];
 
       renderSiteMasterSelect();
       renderEmployeeMasterSelects();
+      applyTodayPatrolTargetIfChecked();
 
       if (state.masterSites.length > 0 || state.masterEmployees.length > 0) {
         // 正常連携時は画面をシンプルに保つためステータスバーは非表示
@@ -2976,8 +3040,17 @@
   ========================================================== */
   function bindEvents() {
     bindSideToggleGroup('invite-side-group');
-    bindSideToggleGroup('create-side-group');
+    bindSideToggleGroup('create-side-group', (side) => {
+      applyVisibilityDefaultsForSide(side);
+      applyTodayPatrolTargetIfChecked();
+    });
     bindSideToggleGroup('join-side-group');
+
+    el['chk-patrol-mode'].addEventListener('change', () => {
+      if (el['chk-patrol-mode'].checked) {
+        applyTodayPatrolTargetIfChecked();
+      }
+    });
 
     el['btn-open-past-records'].addEventListener('click', openPastRecordsModal);
     el['btn-toggle-theme'].addEventListener('click', toggleTheme);

@@ -169,16 +169,18 @@
         </div>
 
         <div class="create-room-panel">
-          <div id="create-side-group" class="side-toggle-group" role="group" aria-label="ルーム作成時の立場">
-            <button type="button" class="side-toggle-btn is-active" data-side="field">📱 現場側（カメラ）</button>
-            <button type="button" class="side-toggle-btn" data-side="office">💻 会社側（確認）</button>
+          <div class="panel-step-label">① あなたの立場を選択（必須）</div>
+          <div id="create-side-group" class="side-toggle-group side-toggle-prominent" role="group" aria-label="ルーム作成時の立場">
+            <button type="button" class="side-toggle-btn is-active" data-side="field">📱 現場側（カメラを映す）</button>
+            <button type="button" class="side-toggle-btn" data-side="office">💻 会社側（指示・確認）</button>
           </div>
           <div class="visibility-row">
-            <select id="select-room-visibility" class="form-input" aria-label="待機一覧への公開範囲">
-              <option value="site">🏗️ 待機表示：この現場の担当者のみ</option>
-              <option value="person">👤 待機表示：特定の個人を指定</option>
-              <option value="all">🌐 待機表示：全員に公開</option>
-              <option value="private">🔒 待機表示：一覧に出さない（URLのみ）</option>
+            <div class="panel-step-label">② 対象現場・対象者を選択</div>
+            <select id="select-room-visibility" class="form-input" aria-label="対象現場・対象者を選択">
+              <option value="site">🏗️ この現場の担当者</option>
+              <option value="person">👤 担当者個人を指定</option>
+              <option value="all">🌐 全員に公開</option>
+              <option value="private">🔒 一覧に出さない（URLのみ）</option>
             </select>
             <select id="select-target-employee" class="form-input select-master hidden" aria-label="通知先の社員">
               <option value="">-- 相手（社員）を選択 --</option>
@@ -190,7 +192,7 @@
               </label>
               <label id="notify-email-row" class="checkbox-row checkbox-compact">
                 <input type="checkbox" id="chk-notify-email" checked>
-                <span>✉️ 対象者へ呼び出しメールを送る</span>
+                <span>✉️ 対象者へメール送信</span>
               </label>
             </div>
           </div>
