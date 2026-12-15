@@ -33,11 +33,11 @@
         <span id="personal-user-badge" class="personal-badge hidden">
           <span>👤</span>
           <span id="personal-user-name">社員</span>
-          <small>（設定済み）</small>
+          <small class="hide-xs">（認証済）</small>
         </span>
-        <button type="button" id="btn-open-settings-lobby" class="btn btn-outline btn-settings">
+        <button type="button" id="btn-open-settings-lobby" class="btn btn-outline btn-settings" title="保存先・接続設定">
           <span>⚙️</span>
-          <span>保存先設定</span>
+          <span class="settings-label">設定</span>
           <span id="settings-badge-lobby" class="badge-dot hidden" title="GAS保存先が未設定です"></span>
         </button>
       </div>
@@ -53,7 +53,7 @@
           ルーム番号: <code id="invite-room-label"></code>
         </p>
 
-        <div class="form-group">
+        <div id="invite-user-group" class="form-group">
           <label for="invite-user-name" class="form-label">あなたのお名前（必須）</label>
           <select id="invite-select-user-name" class="form-input form-input-lg select-master hidden">
             <option value="">-- 社員_DBから選択（または下に直接入力） --</option>
@@ -67,7 +67,7 @@
           >
         </div>
 
-        <div class="form-group">
+        <div id="invite-side-section" class="form-group">
           <label class="form-label">あなたの立場（カメラ・画面の初期設定）</label>
           <div id="invite-side-group" class="side-toggle-group" role="group" aria-label="招待参加時の立場">
             <button type="button" class="side-toggle-btn is-active" data-side="office">💻 会社・監督員側</button>
@@ -80,44 +80,58 @@
           <span>今すぐ通話に参加する</span>
         </button>
 
-        <button type="button" id="btn-cancel-invite" class="btn btn-text btn-block">
-          別のルームを作成する・番号を入力し直す
-        </button>
+        <div class="invite-footer-links">
+          <button type="button" id="btn-toggle-invite-options" class="btn btn-text hidden">
+            名前・立場を変更する
+          </button>
+          <button type="button" id="btn-cancel-invite" class="btn btn-text">
+            通常の画面に戻る
+          </button>
+        </div>
       </div>
 
       <!-- 📡 待機中の現場ルーム一覧（メール・URL送信不要のワンタップ合流） -->
-      <div id="waiting-rooms-card" class="card waiting-rooms-card hidden">
+      <div id="waiting-rooms-card" class="card waiting-rooms-card is-empty hidden">
         <div class="card-head-row">
           <div class="waiting-rooms-title-wrap">
             <span class="live-dot" aria-hidden="true"></span>
-            <h2 class="card-title">今待機中のルーム（ワンタップで参加）</h2>
+            <h2 class="card-title">今待機中のルーム</h2>
           </div>
           <button type="button" id="btn-refresh-rooms" class="btn btn-sm btn-secondary">
             <span>🔄</span>
-            <span>更新</span>
+            <span class="hide-xs">更新</span>
           </button>
         </div>
         <div id="waiting-rooms-list" class="waiting-rooms-list"></div>
         <div id="waiting-rooms-empty" class="waiting-rooms-empty">
-          現在待機中のルームはありません。<br>現場側または会社側が「ルームを作成する」を押すと、ここに自動で表示されます（10秒ごとに自動更新）。
+          待機中のルームはありません（自動更新中）
         </div>
       </div>
 
-      <!-- 通常入室カード -->
+      <!-- 通常入室カード（シンプル1アクション設計） -->
       <div id="normal-lobby-card" class="card">
         <div class="card-head-row">
-          <h2 class="card-title">臨場を開始する</h2>
-          <button type="button" id="btn-reload-masters" class="btn btn-sm btn-secondary hidden">
+          <h2 class="card-title">新しく臨場を開始する</h2>
+          <button type="button" id="btn-reload-masters" class="btn btn-sm btn-secondary hidden" title="現場・社員リストを更新">
             <span>🔄</span>
-            <span>現場・社員リスト更新</span>
+            <span class="hide-xs">リスト更新</span>
           </button>
         </div>
         <div id="master-status-bar" class="master-status-bar hidden"></div>
 
-        <div class="form-group">
-          <label for="input-site-name" class="form-label">現場名・確認箇所</label>
+        <!-- 担当現場が1件のみの場合のシンプル表示 -->
+        <div id="personal-single-site" class="single-site-banner hidden">
+          <div class="single-site-info">
+            <span class="single-site-label">担当現場</span>
+            <strong id="personal-single-site-name">-</strong>
+          </div>
+          <button type="button" id="btn-change-site" class="btn btn-sm btn-secondary">変更</button>
+        </div>
+
+        <div id="site-name-group" class="form-group">
+          <label for="input-site-name" class="form-label">現場名</label>
           <select id="select-site-name" class="form-input form-input-lg select-master hidden">
-            <option value="">-- 現場_DBから選択（または下に直接入力） --</option>
+            <option value="">-- 現場を選択 --</option>
           </select>
           <input
             type="text"
@@ -127,10 +141,10 @@
           >
         </div>
 
-        <div class="form-group">
-          <label for="input-user-name" class="form-label">あなたのお名前（担当者）</label>
+        <div id="user-name-group" class="form-group">
+          <label for="input-user-name" class="form-label">お名前（担当者）</label>
           <select id="select-user-name" class="form-input form-input-lg select-master hidden">
-            <option value="">-- 社員_DBから選択（または下に直接入力） --</option>
+            <option value="">-- 担当者を選択 --</option>
           </select>
           <input
             type="text"
@@ -141,35 +155,21 @@
           >
         </div>
 
-        <div class="action-grid">
-          <!-- ルーム作成（ホスト） -->
-          <div class="role-box role-host">
-            <div class="role-header">
-              <span class="role-emoji">🎬</span>
-              <div>
-                <h3>新しくルームを作成する</h3>
-                <p>立場を選んでルームを作成し、相手へ招待URLを送ります。</p>
-              </div>
-            </div>
-            <div id="create-side-group" class="side-toggle-group" role="group" aria-label="ルーム作成時の立場">
-              <button type="button" class="side-toggle-btn is-active" data-side="field">📱 現場側で作成</button>
-              <button type="button" class="side-toggle-btn" data-side="office">💻 会社側で作成</button>
-            </div>
-            <button type="button" id="btn-create-room" class="btn btn-primary btn-xl btn-block">
-              <span>🎬</span>
-              <span>ルームを作成する</span>
-            </button>
+        <div class="create-room-panel">
+          <div id="create-side-group" class="side-toggle-group" role="group" aria-label="ルーム作成時の立場">
+            <button type="button" class="side-toggle-btn is-active" data-side="field">📱 現場側（カメラ）</button>
+            <button type="button" class="side-toggle-btn" data-side="office">💻 会社側（確認）</button>
           </div>
+          <button type="button" id="btn-create-room" class="btn btn-primary btn-xl btn-block">
+            <span>🎬</span>
+            <span>ルームを作成する</span>
+          </button>
+        </div>
 
-          <!-- ルーム参加（ゲスト） -->
-          <div class="role-box role-guest">
-            <div class="role-header">
-              <span class="role-emoji">🚪</span>
-              <div>
-                <h3>ルーム番号で参加する</h3>
-                <p>相手から届いたルーム番号を入力して参加します。</p>
-              </div>
-            </div>
+        <!-- ルーム番号手入力は折りたたみ（通常は待機一覧または招待URLで参加） -->
+        <details id="manual-join-details" class="subtle-details">
+          <summary>🔑 ルーム番号を手入力して参加する（招待URLがない場合）</summary>
+          <div class="subtle-details-body">
             <div id="join-side-group" class="side-toggle-group" role="group" aria-label="ルーム参加時の立場">
               <button type="button" class="side-toggle-btn is-active" data-side="office">💻 会社側で参加</button>
               <button type="button" class="side-toggle-btn" data-side="field">📱 現場側で参加</button>
@@ -185,19 +185,11 @@
               >
               <button type="button" id="btn-join-room" class="btn btn-accent btn-xl">
                 <span>🚪</span>
-                <span>参加する</span>
+                <span>参加</span>
               </button>
             </div>
           </div>
-        </div>
-
-        <div class="guide-box">
-          <h3>使い方のポイント</h3>
-          <ul>
-            <li>初回のみブラウザから「カメラ・マイクの許可」が出ます。「許可」を押してください。</li>
-            <li>証拠写真のGoogle Drive・Notion自動保存を使うには、右上の「⚙️ 保存先設定」でGAS URLを登録します（未設定でも通話・端末保存は可能です）。</li>
-          </ul>
-        </div>
+        </details>
       </div>
     </section>
   </main>

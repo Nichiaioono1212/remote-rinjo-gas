@@ -81,6 +81,10 @@
     selectedSitePageId: '',
     selectedEmployeePageId: '',
     personalSiteIds: [],
+    isPersonalAuth: false,
+    forceShowSiteSelector: false,
+    inviteHasSideParam: false,
+    showInviteOptions: false,
     waitingRoomsTimerId: null,
     activeRooms: [],
   };
@@ -104,16 +108,24 @@
       'invite-card',
       'invite-site-label',
       'invite-room-label',
+      'invite-user-group',
       'invite-select-user-name',
       'invite-user-name',
+      'invite-side-section',
       'invite-side-group',
       'btn-join-invited',
+      'btn-toggle-invite-options',
       'btn-cancel-invite',
       'normal-lobby-card',
       'btn-reload-masters',
       'master-status-bar',
+      'personal-single-site',
+      'personal-single-site-name',
+      'btn-change-site',
+      'site-name-group',
       'select-site-name',
       'input-site-name',
+      'user-name-group',
       'select-user-name',
       'input-user-name',
       'create-side-group',
@@ -323,12 +335,19 @@
       if (siteParam) {
         el['input-site-name'].value = siteParam;
       }
-      const inviteSide = sideParam === 'field' || sideParam === 'office' ? sideParam : 'office';
+      state.inviteHasSideParam = sideParam === 'field' || sideParam === 'office';
+      const inviteSide = state.inviteHasSideParam ? sideParam : 'office';
       setSelectedSide('invite-side-group', inviteSide);
       setSelectedSide('join-side-group', inviteSide);
       el['invite-card'].classList.remove('hidden');
       el['normal-lobby-card'].classList.add('hidden');
+    } else {
+      // スマホは現場側、PCは会社側をデフォルト選択して迷いを減らす
+      const isMobileLike = window.innerWidth <= 760 || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+      setSelectedSide('create-side-group', isMobileLike ? 'field' : 'office');
+      setSelectedSide('join-side-group', isMobileLike ? 'field' : 'office');
     }
+    syncLobbyVisibility();
 
     // Web Share API対応時は共有ボタンを表示
     if (typeof navigator.share === 'function') {
@@ -2318,15 +2337,13 @@
       renderEmployeeMasterSelects();
 
       if (state.masterSites.length > 0 || state.masterEmployees.length > 0) {
-        statusBar.className = 'master-status-bar';
-        statusBar.textContent =
-          'Notion連携中：現場 ' + state.masterSites.length + '件 / 担当者 ' + state.masterEmployees.length + '名 を読み込みました';
-        statusBar.classList.remove('hidden');
+        // 正常連携時は画面をシンプルに保つためステータスバーは非表示
+        statusBar.classList.add('hidden');
         if (showFeedback) showToast('現場・社員リストを更新しました');
       } else {
         statusBar.className = 'master-status-bar is-warn';
         statusBar.textContent =
-          '現場_DB・社員_DBの選択肢が0件です。GASスクリプトプロパティに SITE_DATA_SOURCE_ID / EMPLOYEE_DATA_SOURCE_ID と NOTION_TOKEN を設定してください（このまま直接入力も可能です）。';
+          '現場_DB・社員_DBの選択肢が0件です（このまま直接入力も可能です）。';
         statusBar.classList.remove('hidden');
       }
 
@@ -2335,6 +2352,7 @@
         statusBar.textContent = res.warnings.join(' / ');
         statusBar.classList.remove('hidden');
       }
+      syncLobbyVisibility();
     } catch (err) {
       statusBar.className = 'master-status-bar is-warn';
       statusBar.textContent = '選択肢の取得に失敗しました（直接入力は利用可能）: ' + err.message;
@@ -2384,15 +2402,21 @@
     manualOpt.textContent = '✏️ 直接入力する（リスト外・仮設現場など）';
     select.appendChild(manualOpt);
 
-    // 現在の入力値と一致する現場があれば自動選択
+    // 現在の入力値と一致する現場があれば自動選択（無ければ担当現場の先頭を自動選択）
     const curName = el['input-site-name'].value.trim();
     const matched = state.masterSites.find((s) => s.name === curName || s.shortName === curName);
-    if (matched) {
+    const personalMatches = sortedSites.filter((s) => personalSet.has(s.id));
+    if (matched && (personalMatches.length === 0 || personalSet.has(matched.id) || state.forceShowSiteSelector)) {
       select.value = matched.id;
       state.selectedSitePageId = matched.id;
+    } else if (personalMatches.length > 0) {
+      select.value = personalMatches[0].id;
+      el['input-site-name'].value = personalMatches[0].name;
+      state.selectedSitePageId = personalMatches[0].id;
     }
 
     select.classList.remove('hidden');
+    syncLobbyVisibility();
   }
 
   function renderEmployeeMasterSelects() {
@@ -2435,6 +2459,57 @@
 
       selectEl.classList.remove('hidden');
     });
+    syncLobbyVisibility();
+  }
+
+  /**
+   * 個人専用URL認証状態・担当現場数・プルダウン有無に応じてロビー画面を極力シンプルに整理
+   */
+  function syncLobbyVisibility() {
+    document.body.classList.toggle('is-personal-auth', state.isPersonalAuth);
+
+    // 1. 担当者欄：個人専用URL認証済みなら自動設定済みのため非表示
+    if (state.isPersonalAuth) {
+      el['user-name-group'].classList.add('hidden');
+    } else {
+      el['user-name-group'].classList.remove('hidden');
+      const hasEmpSelect = state.masterEmployees.length > 0;
+      const isManualEmp = el['select-user-name'].value === '__MANUAL__';
+      el['input-user-name'].classList.toggle('hidden', hasEmpSelect && !isManualEmp);
+    }
+
+    // 2. 現場欄：個人認証かつ担当現場が1件のみの場合は1行固定バナー表示（変更ボタンで切替可）
+    const personalSet = new Set(state.personalSiteIds || []);
+    const mySites = state.masterSites.filter((s) => personalSet.has(s.id));
+    if (state.isPersonalAuth && mySites.length === 1 && !state.forceShowSiteSelector) {
+      const onlySite = mySites[0];
+      el['personal-single-site-name'].textContent = onlySite.name;
+      el['input-site-name'].value = onlySite.name;
+      el['select-site-name'].value = onlySite.id;
+      state.selectedSitePageId = onlySite.id;
+      el['personal-single-site'].classList.remove('hidden');
+      el['site-name-group'].classList.add('hidden');
+    } else {
+      el['personal-single-site'].classList.add('hidden');
+      el['site-name-group'].classList.remove('hidden');
+      const hasSiteSelect = state.masterSites.length > 0;
+      const isManualSite = el['select-site-name'].value === '__MANUAL__';
+      el['input-site-name'].classList.toggle('hidden', hasSiteSelect && !isManualSite);
+    }
+
+    // 3. 招待カード：個人認証済みなら名前欄（＆side指定時は立場欄も）を畳んでワンタップ参加化
+    if (state.isPersonalAuth && !state.showInviteOptions) {
+      el['invite-user-group'].classList.add('hidden');
+      el['invite-side-section'].classList.toggle('hidden', state.inviteHasSideParam);
+      el['btn-toggle-invite-options'].classList.remove('hidden');
+    } else {
+      el['invite-user-group'].classList.remove('hidden');
+      el['invite-side-section'].classList.remove('hidden');
+      el['btn-toggle-invite-options'].classList.add('hidden');
+      const hasInviteEmpSelect = state.masterEmployees.length > 0;
+      const isManualInviteEmp = el['invite-select-user-name'].value === '__MANUAL__';
+      el['invite-user-name'].classList.toggle('hidden', hasInviteEmpSelect && !isManualInviteEmp);
+    }
   }
 
   /* =========================================================
@@ -2442,13 +2517,16 @@
   ========================================================== */
   async function loadPersonalContext() {
     if (!state.settings.gasUrl || !state.settings.empId || !state.settings.empKey) {
+      state.isPersonalAuth = false;
       el['personal-user-badge'].classList.add('hidden');
+      syncLobbyVisibility();
       return;
     }
     try {
       const res = await postToGas({ action: 'get_personal_context' });
       if (res.employee && res.employee.name) {
         const emp = res.employee;
+        state.isPersonalAuth = true;
         el['personal-user-name'].textContent = emp.name;
         el['personal-user-badge'].classList.remove('hidden');
         el['input-user-name'].value = emp.name;
@@ -2457,12 +2535,17 @@
         state.personalSiteIds = Array.isArray(emp.siteIds) ? emp.siteIds : [];
         if (state.masterSites.length > 0) renderSiteMasterSelect();
         if (state.masterEmployees.length > 0) renderEmployeeMasterSelects();
+        syncLobbyVisibility();
       } else {
+        state.isPersonalAuth = false;
         el['personal-user-badge'].classList.add('hidden');
+        syncLobbyVisibility();
       }
     } catch (err) {
       console.warn('個人専用URL認証確認エラー:', err.message);
+      state.isPersonalAuth = false;
       el['personal-user-badge'].classList.add('hidden');
+      syncLobbyVisibility();
     }
   }
 
@@ -2486,14 +2569,17 @@
   }
 
   function renderWaitingRooms() {
+    const cardEl = el['waiting-rooms-card'];
     const listEl = el['waiting-rooms-list'];
     const emptyEl = el['waiting-rooms-empty'];
     listEl.innerHTML = '';
 
     if (state.activeRooms.length === 0) {
+      cardEl.classList.add('is-empty');
       emptyEl.classList.remove('hidden');
       return;
     }
+    cardEl.classList.remove('is-empty');
     emptyEl.classList.add('hidden');
 
     state.activeRooms.forEach((room) => {
@@ -2593,9 +2679,20 @@
       startSession('guest', roomId, siteName, userName, side);
     });
 
+    el['btn-toggle-invite-options'].addEventListener('click', () => {
+      state.showInviteOptions = true;
+      syncLobbyVisibility();
+    });
+
     el['btn-cancel-invite'].addEventListener('click', () => {
       el['invite-card'].classList.add('hidden');
       el['normal-lobby-card'].classList.remove('hidden');
+    });
+
+    el['btn-change-site'].addEventListener('click', () => {
+      state.forceShowSiteSelector = true;
+      syncLobbyVisibility();
+      el['select-site-name'].focus();
     });
 
     // 待機中ルーム一覧更新
@@ -2606,15 +2703,20 @@
 
     el['select-site-name'].addEventListener('change', (ev) => {
       const val = ev.target.value;
-      if (!val) return;
+      if (!val) {
+        syncLobbyVisibility();
+        return;
+      }
       if (val === '__MANUAL__') {
         state.selectedSitePageId = '';
+        syncLobbyVisibility();
         el['input-site-name'].focus();
         return;
       }
       const opt = ev.target.selectedOptions[0];
       el['input-site-name'].value = (opt && opt.dataset.siteName) ? opt.dataset.siteName : '';
       state.selectedSitePageId = val;
+      syncLobbyVisibility();
     });
 
     el['input-site-name'].addEventListener('input', () => {
@@ -2623,15 +2725,20 @@
 
     el['select-user-name'].addEventListener('change', (ev) => {
       const val = ev.target.value;
-      if (!val) return;
+      if (!val) {
+        syncLobbyVisibility();
+        return;
+      }
       if (val === '__MANUAL__') {
         state.selectedEmployeePageId = '';
+        syncLobbyVisibility();
         el['input-user-name'].focus();
         return;
       }
       const opt = ev.target.selectedOptions[0];
       el['input-user-name'].value = (opt && opt.dataset.empName) ? opt.dataset.empName : '';
       state.selectedEmployeePageId = val;
+      syncLobbyVisibility();
     });
 
     el['input-user-name'].addEventListener('input', () => {
@@ -2640,15 +2747,20 @@
 
     el['invite-select-user-name'].addEventListener('change', (ev) => {
       const val = ev.target.value;
-      if (!val) return;
+      if (!val) {
+        syncLobbyVisibility();
+        return;
+      }
       if (val === '__MANUAL__') {
         state.selectedEmployeePageId = '';
+        syncLobbyVisibility();
         el['invite-user-name'].focus();
         return;
       }
       const opt = ev.target.selectedOptions[0];
       el['invite-user-name'].value = (opt && opt.dataset.empName) ? opt.dataset.empName : '';
       state.selectedEmployeePageId = val;
+      syncLobbyVisibility();
     });
 
     el['invite-user-name'].addEventListener('input', () => {
