@@ -72,6 +72,7 @@ function getConfig_() {
     geminiApiKey: (props.getProperty('GEMINI_API_KEY') || '').trim(),
     geminiModel: (props.getProperty('GEMINI_MODEL') || '').trim(),
     frontendBaseUrl: (props.getProperty('FRONTEND_BASE_URL') || '').trim(),
+    gasWebappUrl: (props.getProperty('GAS_WEBAPP_URL') || '').trim(),
   };
 }
 
@@ -1373,10 +1374,13 @@ function syncRinjoAccessMap() {
     throw new Error('FRONTEND_BASE_URL（フロントエンド公開URL）をスクリプトプロパティに設定してください。');
   }
 
-  const rawGasExecUrl = ScriptApp.getService().getUrl() || '';
+  const rawGasExecUrl = config.gasWebappUrl || ScriptApp.getService().getUrl() || '';
   const gasExecUrl = rawGasExecUrl
     .replace(/^https:\/\/script\.google\.com\/a\/macros\/[^/]+\/s\//, 'https://script.google.com/macros/s/')
     .replace(/^https:\/\/script\.google\.com\/a\/[^/]+\/macros\/s\//, 'https://script.google.com/macros/s/');
+  if (!gasExecUrl || /\/dev(?:\?|$)/.test(gasExecUrl)) {
+    throw new Error('GASエディタから実行すると /dev URL になるため、スクリプトプロパティ GAS_WEBAPP_URL に本番の /exec URL を設定してください。');
+  }
   const baseUrl = config.frontendBaseUrl.replace(/\/+$/, '') + '/';
   const resolvedEmp = resolveDataSourceId_(config, config.employeeDataSourceId);
   const pages = queryAllNotionDataSource_(config, resolvedEmp.dataSourceId, null, 200);
