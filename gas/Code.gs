@@ -242,7 +242,7 @@ function doPost(e) {
         return createJsonResponse_(handleGetMasterOptions_(config));
 
       case 'register_room':
-        return createJsonResponse_(handleRegisterRoom_(payload, auth));
+        return createJsonResponse_(handleRegisterRoom_(payload, auth, config));
 
       case 'update_room_status':
         return createJsonResponse_(handleUpdateRoomStatus_(payload));
@@ -1285,7 +1285,7 @@ function saveActiveRooms_(list) {
   cache.put(ACTIVE_ROOMS_CACHE_KEY, JSON.stringify(list), 3600);
 }
 
-function handleRegisterRoom_(payload, auth) {
+function handleRegisterRoom_(payload, auth, config) {
   const roomId = sanitizeText_(payload.roomId || '', 60);
   if (!roomId) throw new Error('roomId が空です。');
 
@@ -1326,7 +1326,112 @@ function handleRegisterRoom_(payload, auth) {
     lock.releaseLock();
   }
 
-  return { ok: true, room: record };
+  let emailSentCount = 0;
+  let emailWarning = '';
+  if (Boolean(payload.notifyEmail) && (visibility === 'person' || visibility === 'site')) {
+    try {
+      emailSentCount = sendRoomInviteEmails_(config, record);
+    } catch (mailErr) {
+      console.warn('メール通知エラー:', mailErr);
+      emailWarning = mailErr && mailErr.message ? mailErr.message : 'メール送信に失敗しました';
+    }
+  }
+
+  return {
+    ok: true,
+    room: record,
+    emailSentCount: emailSentCount,
+    emailWarning: emailWarning,
+  };
+}
+
+/**
+ * ルーム作成時の対象者宛メール通知（社員_DBのE-Mail・個人専用URLを利用）
+ */
+function sendRoomInviteEmails_(config, record) {
+  if (!config || !config.notionToken || !config.employeeDataSourceId) {
+    return 0;
+  }
+  if (record.visibility === 'site' && !record.sitePageId) {
+    return 0;
+  }
+  if (record.visibility === 'person' && !record.targetEmpId) {
+    return 0;
+  }
+
+  const resolvedEmp = resolveDataSourceId_(config, config.employeeDataSourceId);
+  const pages = queryAllNotionDataSource_(config, resolvedEmp.dataSourceId, null, 200);
+  const joinSide = record.hostSide === 'office' ? 'field' : 'office';
+  const rawGasUrl = config.gasWebappUrl || ScriptApp.getService().getUrl() || '';
+  const gasUrl = rawGasUrl
+    .replace(/^https:\/\/script\.google\.com\/a\/macros\/[^/]+\/s\//, 'https://script.google.com/macros/s/')
+    .replace(/^https:\/\/script\.google\.com\/a\/[^/]+\/macros\/s\//, 'https://script.google.com/macros/s/');
+  const baseUrl = config.frontendBaseUrl ? config.frontendBaseUrl.replace(/\/+$/, '') + '/' : '';
+
+  let sentCount = 0;
+  const sentEmails = {};
+
+  pages.forEach(function (page) {
+    const props = page.properties || {};
+    if (record.visibility === 'person') {
+      if (page.id !== record.targetEmpId) return;
+    } else if (record.visibility === 'site') {
+      if (record.hostEmpId && page.id === record.hostEmpId) return;
+      const siteRels = (props['担当現場'] && Array.isArray(props['担当現場'].relation))
+        ? props['担当現場'].relation.map(function (r) { return r.id; })
+        : [];
+      if (siteRels.indexOf(record.sitePageId) === -1) return;
+    }
+
+    const email = (props['E-Mail'] && props['E-Mail'].email) ? String(props['E-Mail'].email).trim() : '';
+    if (!email || sentEmails[email]) return;
+    sentEmails[email] = true;
+
+    const empName = extractNotionPlainText_(props['氏名']) || '担当者';
+    const personalUrl = (props['遠隔臨場アプリURL'] && props['遠隔臨場アプリURL'].url)
+      ? String(props['遠隔臨場アプリURL'].url).trim()
+      : '';
+
+    let joinUrl = '';
+    if (personalUrl) {
+      const sep = personalUrl.indexOf('?') >= 0 ? '&' : '?';
+      joinUrl = personalUrl
+        + sep + 'room=' + encodeURIComponent(record.roomId)
+        + '&site=' + encodeURIComponent(record.siteName)
+        + '&side=' + encodeURIComponent(joinSide);
+    } else if (baseUrl) {
+      joinUrl = baseUrl
+        + '?room=' + encodeURIComponent(record.roomId)
+        + '&site=' + encodeURIComponent(record.siteName)
+        + '&side=' + encodeURIComponent(joinSide)
+        + (gasUrl && !/\/dev(?:\?|$)/.test(gasUrl) ? '&gas=' + encodeURIComponent(gasUrl) : '');
+    }
+
+    const sideLabel = record.hostSide === 'office' ? '会社・事務所' : '現場';
+    const subject = '【遠隔臨場】' + record.siteName + ' の呼び出し（' + record.hostName + '）';
+    const bodyLines = [
+      empName + ' 様',
+      '',
+      sideLabel + 'の ' + record.hostName + ' さんが遠隔臨場ルームを作成して待機しています。',
+      '',
+      '■ 現場名: ' + record.siteName,
+      '■ 開始時刻: ' + record.startedTimeStr,
+      '■ ルーム番号: ' + record.roomId,
+    ];
+    if (joinUrl) {
+      bodyLines.push('', '▼ 下のURLからワンタップで参加できます', joinUrl);
+    }
+    bodyLines.push('', '※ このメールは遠隔臨場アシストから自動送信されています。');
+
+    MailApp.sendEmail({
+      to: email,
+      subject: subject,
+      body: bodyLines.join('\n'),
+    });
+    sentCount++;
+  });
+
+  return sentCount;
 }
 
 function handleUpdateRoomStatus_(payload) {

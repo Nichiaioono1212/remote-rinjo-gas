@@ -137,6 +137,8 @@
       'create-side-group',
       'select-room-visibility',
       'select-target-employee',
+      'notify-email-row',
+      'chk-notify-email',
       'btn-create-room',
       'join-side-group',
       'input-room-id',
@@ -971,6 +973,7 @@
           showToast('ルームを作成しました（非公開：招待URLでのみ参加可能）');
         } else if (state.settings.gasUrl) {
           showToast('ルームを作成しました。待機中リストにも表示されます。');
+          const notifyEmail = el['chk-notify-email'] ? el['chk-notify-email'].checked : false;
           postToGas({
             action: 'register_room',
             roomId: state.roomId,
@@ -981,7 +984,15 @@
             visibility: state.roomVisibility,
             targetEmpId: state.targetEmpId,
             targetEmpName: state.targetEmpName,
+            notifyEmail,
             status: 'waiting',
+          }).then((res) => {
+            if (res && res.emailSentCount > 0) {
+              showToast('対象者 ' + res.emailSentCount + '名へ呼び出しメールを送信しました');
+            }
+            if (res && res.emailWarning) {
+              showToast('メール送信スキップ: ' + res.emailWarning, 'warn');
+            }
           }).catch((e) => {
             console.warn('ルーム登録エラー:', e.message);
             showToast('待機中リストへの登録に失敗しました: ' + e.message, 'warn');
@@ -2587,6 +2598,9 @@
     state.roomVisibility = vis;
     if (el['select-target-employee']) {
       el['select-target-employee'].classList.toggle('hidden', vis !== 'person');
+    }
+    if (el['notify-email-row']) {
+      el['notify-email-row'].classList.toggle('hidden', vis !== 'site' && vis !== 'person');
     }
 
     // 5. 待機ルーム一覧の絞り込みトグル（個人認証時は「対象のみ」／「全表示」を切り替え可能）
