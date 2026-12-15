@@ -165,11 +165,10 @@
         </div>
 
         <div class="create-room-panel">
-          <div id="create-purpose-group" class="side-toggle-group" role="group" aria-label="臨場の用途">
-            <button type="button" class="side-toggle-btn is-active" data-purpose="inspection">🏗️ 遠隔臨場（検査）</button>
-            <button type="button" class="side-toggle-btn" data-purpose="patrol">🦺 安全パトロール</button>
-          </div>
           <div id="create-side-group" class="side-toggle-group" role="group" aria-label="ルーム作成時の立場">
+            <button type="button" class="side-toggle-btn is-active" data-side="field">📱 現場側（カメラ）</button>
+            <button type="button" class="side-toggle-btn" data-side="office">💻 会社側（確認）</button>
+          </div>
             <button type="button" class="side-toggle-btn is-active" data-side="field">📱 現場側（カメラ）</button>
             <button type="button" class="side-toggle-btn" data-side="office">💻 会社側（確認）</button>
           </div>
@@ -183,10 +182,16 @@
             <select id="select-target-employee" class="form-input select-master hidden" aria-label="通知先の社員">
               <option value="">-- 相手（社員）を選択 --</option>
             </select>
-            <label id="notify-email-row" class="checkbox-row checkbox-compact">
-              <input type="checkbox" id="chk-notify-email" checked>
-              <span>✉️ 対象者へ呼び出しメールを送る</span>
-            </label>
+            <div class="options-check-grid">
+              <label class="checkbox-row checkbox-compact">
+                <input type="checkbox" id="chk-patrol-mode">
+                <span>🦺 安全パトロールとして実施</span>
+              </label>
+              <label id="notify-email-row" class="checkbox-row checkbox-compact">
+                <input type="checkbox" id="chk-notify-email" checked>
+                <span>✉️ 対象者へ呼び出しメールを送る</span>
+              </label>
+            </div>
           </div>
           <button type="button" id="btn-create-room" class="btn btn-primary btn-xl btn-block">
             <span>🎬</span>

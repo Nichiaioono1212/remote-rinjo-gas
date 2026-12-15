@@ -138,7 +138,7 @@
       'user-name-group',
       'select-user-name',
       'input-user-name',
-      'create-purpose-group',
+      'chk-patrol-mode',
       'create-side-group',
       'select-room-visibility',
       'select-target-employee',
@@ -317,31 +317,8 @@
     });
   }
 
-  function getSelectedPurpose(fallback = 'inspection') {
-    const group = el['create-purpose-group'];
-    if (!group) return fallback;
-    const active = group.querySelector('.side-toggle-btn.is-active');
-    const p = active && active.dataset ? active.dataset.purpose : '';
-    return p === 'patrol' || p === 'inspection' ? p : fallback;
-  }
-
-  function setSelectedPurpose(purpose) {
-    const group = el['create-purpose-group'];
-    if (!group) return;
-    const target = purpose === 'patrol' ? 'patrol' : 'inspection';
-    group.querySelectorAll('.side-toggle-btn').forEach((btn) => {
-      btn.classList.toggle('is-active', btn.dataset.purpose === target);
-    });
-  }
-
-  function bindPurposeToggleGroup() {
-    const group = el['create-purpose-group'];
-    if (!group) return;
-    group.querySelectorAll('.side-toggle-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        setSelectedPurpose(btn.dataset.purpose);
-      });
-    });
+  function getSelectedPurpose() {
+    return (el['chk-patrol-mode'] && el['chk-patrol-mode'].checked) ? 'patrol' : 'inspection';
   }
 
   function applyUrlParameters() {
@@ -2963,7 +2940,6 @@
      イベントバインド
   ========================================================== */
   function bindEvents() {
-    bindPurposeToggleGroup();
     bindSideToggleGroup('invite-side-group');
     bindSideToggleGroup('create-side-group');
     bindSideToggleGroup('join-side-group');
@@ -3102,7 +3078,7 @@
       const siteName = el['input-site-name'].value.trim() || '未指定現場';
       const userName = el['input-user-name'].value.trim() || '山田太郎';
       const side = getSelectedSide('create-side-group', 'field');
-      const purpose = getSelectedPurpose('inspection');
+      const purpose = getSelectedPurpose();
       state.roomVisibility = el['select-room-visibility'] ? el['select-room-visibility'].value : 'site';
       if (state.roomVisibility === 'person' && !state.targetEmpId) {
         showToast('「特定の個人を指定」を選んだ場合は通知先の相手を選択してください。', 'warn');
@@ -3124,7 +3100,7 @@
       const siteName = el['input-site-name'].value.trim() || '未指定現場';
       const userName = el['input-user-name'].value.trim() || '山田太郎';
       const side = getSelectedSide('join-side-group', 'office');
-      const purpose = getSelectedPurpose('inspection');
+      const purpose = getSelectedPurpose();
       startSession('guest', roomId, siteName, userName, side, purpose);
     });
 

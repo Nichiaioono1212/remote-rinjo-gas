@@ -353,6 +353,12 @@ body.is-personal-auth .btn-settings:hover {
   gap: 8px;
 }
 
+.options-check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
 .checkbox-compact {
   margin-bottom: 0;
   padding: 6px 10px;
