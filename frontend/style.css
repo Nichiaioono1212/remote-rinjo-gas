@@ -1166,12 +1166,24 @@ body.is-personal-auth .btn-settings:hover {
 /* 下部操作バー（映像面積を最大化するスリム1段バー） */
 .call-controls {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 6px;
   padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
   background: rgba(15, 23, 42, 0.96);
   border-top: 1px solid var(--border);
   flex-shrink: 0;
+}
+
+.ctrl-btn.ctrl-memo.is-recording {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.18);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.45);
+}
+
+.ctrl-btn .rec-dot {
+  position: absolute;
+  top: 5px;
+  right: 6px;
 }
 
 .ctrl-btn {
@@ -1724,11 +1736,11 @@ body.is-personal-auth .btn-settings:hover {
     bottom: 8px;
   }
 
-  /* スマホ下部バー：スリム1段6列で映像エリアを最大化 */
+  /* スマホ下部バー：スリム1段7列で映像エリアを最大化 */
   .call-controls {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 4px;
-    padding: 5px 6px calc(5px + env(safe-area-inset-bottom));
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 3px;
+    padding: 5px 4px calc(5px + env(safe-area-inset-bottom));
   }
 
   .ctrl-btn {

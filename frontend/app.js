@@ -188,7 +188,6 @@
       'btn-open-minutes',
       'rec-dot',
       'btn-more-controls',
-      'rec-dot-more',
       'btn-end-call',
       'snapshot-modal',
       'snapshot-preview-img',
@@ -2089,7 +2088,7 @@
 
   function updateSpeechUI() {
     el['rec-dot'].classList.toggle('hidden', !state.isSpeechActive);
-    if (el['rec-dot-more']) el['rec-dot-more'].classList.toggle('hidden', !state.isSpeechActive);
+    el['btn-open-minutes'].classList.toggle('is-recording', state.isSpeechActive);
     el['speech-btn-icon'].textContent = state.isSpeechActive ? '⏹️' : '🎙️';
     el['speech-btn-label'].textContent = state.isSpeechActive ? '音声文字起こしを停止' : '音声文字起こしを開始';
     el['speech-status'].textContent = state.isSpeechActive ? '● 文字起こし中...' : '停止中';

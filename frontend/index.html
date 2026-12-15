@@ -326,11 +326,6 @@
             <span class="more-icon" id="speaker-icon">🔊</span>
             <span class="more-text" id="speaker-label">音声 ON</span>
           </button>
-          <button type="button" id="btn-open-minutes" class="more-item">
-            <span class="more-icon">📝</span>
-            <span class="more-text">音声メモ・AI</span>
-            <span id="rec-dot" class="rec-dot hidden"></span>
-          </button>
           <button type="button" id="btn-menu-fullscreen" class="more-item">
             <span class="more-icon">⛶</span>
             <span class="more-text">全画面表示</span>
@@ -397,10 +392,15 @@
         <span class="ctrl-label" id="mic-label">マイク</span>
       </button>
 
+      <button type="button" id="btn-open-minutes" class="ctrl-btn ctrl-memo">
+        <span class="ctrl-icon">📝</span>
+        <span class="ctrl-label">音声メモ</span>
+        <span id="rec-dot" class="rec-dot hidden"></span>
+      </button>
+
       <button type="button" id="btn-more-controls" class="ctrl-btn" aria-expanded="false">
         <span class="ctrl-icon">⋯</span>
         <span class="ctrl-label">その他</span>
-        <span id="rec-dot-more" class="rec-dot hidden"></span>
       </button>
 
       <button type="button" id="btn-end-call" class="ctrl-btn ctrl-danger">
