@@ -31,11 +31,13 @@
 
   const state = {
     settings: { ...DEFAULT_SETTINGS },
-    role: 'host', // 'host' (現場側) | 'guest' (事務所・監督員側)
+    role: 'host', // 'host' (ルーム作成側) | 'guest' (参加側)
+    side: 'field', // 'field' (現場側・外カメラ) | 'office' (会社・監督員側)
     roomId: '',
     siteName: '',
     userName: '山田太郎',
     peerName: '',
+    peerSide: '',
     peer: null,
     mediaCall: null,
     dataConn: null,
@@ -104,6 +106,7 @@
       'invite-room-label',
       'invite-select-user-name',
       'invite-user-name',
+      'invite-side-group',
       'btn-join-invited',
       'btn-cancel-invite',
       'normal-lobby-card',
@@ -113,7 +116,9 @@
       'input-site-name',
       'select-user-name',
       'input-user-name',
+      'create-side-group',
       'btn-create-room',
+      'join-side-group',
       'input-room-id',
       'btn-join-room',
       'connection-badge',
@@ -244,10 +249,38 @@
     }
   }
 
+  function getSelectedSide(groupId, fallback = 'field') {
+    const group = el[groupId];
+    if (!group) return fallback;
+    const active = group.querySelector('.side-toggle-btn.is-active');
+    const side = active && active.dataset ? active.dataset.side : '';
+    return side === 'office' || side === 'field' ? side : fallback;
+  }
+
+  function setSelectedSide(groupId, side) {
+    const group = el[groupId];
+    if (!group) return;
+    const target = side === 'office' ? 'office' : 'field';
+    group.querySelectorAll('.side-toggle-btn').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.side === target);
+    });
+  }
+
+  function bindSideToggleGroup(groupId) {
+    const group = el[groupId];
+    if (!group) return;
+    group.querySelectorAll('.side-toggle-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setSelectedSide(groupId, btn.dataset.side);
+      });
+    });
+  }
+
   function applyUrlParameters() {
     const params = new URLSearchParams(window.location.search);
     const roomParam = (params.get('room') || '').trim();
     const siteParam = (params.get('site') || '').trim();
+    const sideParam = (params.get('side') || '').trim();
     const gasParam = (params.get('gas') || '').trim();
     const empParam = (params.get('emp') || '').trim();
     const keyParam = (params.get('key') || '').trim();
@@ -281,6 +314,9 @@
       if (siteParam) {
         el['input-site-name'].value = siteParam;
       }
+      const inviteSide = sideParam === 'field' || sideParam === 'office' ? sideParam : 'office';
+      setSelectedSide('invite-side-group', inviteSide);
+      setSelectedSide('join-side-group', inviteSide);
       el['invite-card'].classList.remove('hidden');
       el['normal-lobby-card'].classList.add('hidden');
     }
@@ -350,6 +386,7 @@
     if (state.siteName) {
       url.searchParams.set('site', state.siteName);
     }
+    url.searchParams.set('side', state.side === 'office' ? 'field' : 'office');
     if (state.settings.includeGasInInvite && state.settings.gasUrl) {
       url.searchParams.set('gas', state.settings.gasUrl);
     }
@@ -387,8 +424,8 @@
   /* =========================================================
      カメラ・マイク取得 ＆ 切替
   ========================================================== */
-  async function acquireInitialMedia(role) {
-    const preferredFacing = role === 'host' ? 'environment' : 'user';
+  async function acquireInitialMedia(side) {
+    const preferredFacing = side === 'field' ? 'environment' : 'user';
     state.facingMode = preferredFacing;
 
     // 1. 高画質＋希望カメラで取得試行
@@ -701,11 +738,10 @@
      映像レイアウト（メイン ⇔ PiP 入替）
   ========================================================== */
   function currentMainFeed() {
-    // どちらのカメラ映像が現在メインに表示されているか ('host' | 'guest')
-    if (state.role === 'host') {
-      return state.mainSource === 'local' ? 'host' : 'guest';
-    }
-    return state.mainSource === 'remote' ? 'host' : 'guest';
+    // どちらの立場カメラ映像が現在メインに表示されているか ('field' | 'office')
+    const mySide = state.side || 'field';
+    const otherSide = mySide === 'field' ? 'office' : 'field';
+    return state.mainSource === 'local' ? mySide : otherSide;
   }
 
   function applyVideoMuteStates() {
@@ -732,14 +768,15 @@
     el['pip-video'].play().catch(() => {});
 
     const mainFeed = currentMainFeed();
-    const peerDisplay = state.peerName || (state.role === 'host' ? '監督員・事務所' : '現場側');
-    if (mainFeed === 'host') {
-      el['main-video-label'].textContent = state.role === 'host'
+    const mySide = state.side || 'field';
+    const peerDisplay = state.peerName || (mySide === 'field' ? '監督員・事務所' : '現場側');
+    if (mainFeed === 'field') {
+      el['main-video-label'].textContent = mySide === 'field'
         ? '📱 現場カメラ映像（自分・ここに相手の指差しが表示されます）'
         : '📱 現場カメラ映像（' + peerDisplay + '）';
-      el['pip-label'].textContent = state.role === 'host' ? peerDisplay : '自分';
+      el['pip-label'].textContent = mySide === 'field' ? peerDisplay : '自分';
     } else {
-      el['main-video-label'].textContent = state.role === 'guest'
+      el['main-video-label'].textContent = mySide === 'office'
         ? '💻 自分のカメラ映像'
         : '💻 ' + peerDisplay + ' の映像';
       el['pip-label'].textContent = '現場カメラ';
@@ -786,18 +823,20 @@
     return opts;
   }
 
-  async function startSession(role, roomId, siteName, userName) {
+  async function startSession(role, roomId, siteName, userName, side = 'field') {
     if (typeof window.Peer !== 'function') {
       showToast('通信ライブラリの読み込みに失敗しました。ネットワーク接続を確認してください。', 'error');
       return;
     }
 
     state.role = role;
+    state.side = side === 'office' ? 'office' : 'field';
     state.roomId = roomId;
     state.siteName = siteName || '未指定現場';
     state.userName = userName || '山田太郎';
     state.peerName = '';
-    state.mainSource = role === 'host' ? 'local' : 'remote';
+    state.peerSide = '';
+    state.mainSource = state.side === 'field' ? 'local' : 'remote';
     state.isPointerMode = true;
     state.isFullscreenUi = false;
     state.rotationDeg = 0;
@@ -814,7 +853,7 @@
     saveSettingsToStorage();
 
     try {
-      state.localStream = await acquireInitialMedia(role);
+      state.localStream = await acquireInitialMedia(state.side);
       state.rawLocalVideoTrack = state.localStream.getVideoTracks()[0] || null;
     } catch (mediaErr) {
       showToast(mediaErr.message, 'error');
@@ -856,16 +895,22 @@
       console.log('Peer open:', id);
       if (role === 'host') {
         setConnectionStatus('waiting', '相手待機中');
-        showToast('ルームを作成しました。待機中リストにも表示されます。');
         if (state.settings.gasUrl) {
+          showToast('ルームを作成しました。待機中リストにも表示されます。');
           postToGas({
             action: 'register_room',
             roomId: state.roomId,
             siteName: state.siteName,
             sitePageId: state.selectedSitePageId,
             hostName: state.userName,
+            hostSide: state.side,
             status: 'waiting',
-          }).catch((e) => console.warn('ルーム登録スキップ:', e.message));
+          }).catch((e) => {
+            console.warn('ルーム登録エラー:', e.message);
+            showToast('待機中リストへの登録に失敗しました: ' + e.message, 'warn');
+          });
+        } else {
+          showToast('ルームを作成しました（GAS未設定のため待機一覧には表示されません。招待URLで参加できます）');
         }
       } else {
         setConnectionStatus('waiting', '現場へ発信中...');
@@ -960,6 +1005,7 @@
         type: 'hello',
         userName: state.userName,
         role: state.role,
+        side: state.side,
         siteName: state.siteName,
         sitePageId: state.selectedSitePageId,
         canRelaySave: Boolean(state.settings.gasUrl),
@@ -971,6 +1017,7 @@
       switch (msg.type) {
         case 'hello':
           state.peerName = msg.userName || '相手';
+          state.peerSide = msg.side === 'office' || msg.side === 'field' ? msg.side : '';
           state.peerCanRelaySave = Boolean(msg.canRelaySave);
           if (state.role === 'guest' && msg.siteName && state.siteName === '未指定現場') {
             state.siteName = msg.siteName;
@@ -992,7 +1039,7 @@
             xRatio: Number(msg.xRatio),
             yRatio: Number(msg.yRatio),
             senderName: String(msg.senderName || '相手'),
-            targetFeed: msg.targetFeed === 'guest' ? 'guest' : 'host',
+            targetFeed: (msg.targetFeed === 'office' || msg.targetFeed === 'guest') ? 'office' : 'field',
             color: msg.color || '#ef4444',
             shape: msg.shape || 'arrow',
             durationMs: typeof msg.durationMs === 'number' ? msg.durationMs : POINTER_DURATION_MS,
@@ -2459,10 +2506,12 @@
       head.appendChild(pill);
       head.appendChild(siteSpan);
 
+      const isOfficeHost = room.hostSide === 'office';
       const meta = document.createElement('div');
       meta.className = 'waiting-room-meta';
       meta.textContent =
-        '現場担当：' + (room.hostName || '山田太郎')
+        (isOfficeHost ? '💻 会社側待機：' : '📱 現場側待機：')
+        + (room.hostName || '山田太郎')
         + (room.startedTimeStr ? ' ／ 開始：' + room.startedTimeStr : '')
         + ' ／ ルーム：' + room.roomId;
 
@@ -2472,7 +2521,9 @@
       const joinBtn = document.createElement('button');
       joinBtn.type = 'button';
       joinBtn.className = 'btn btn-primary btn-lg';
-      joinBtn.innerHTML = '<span>📹</span><span>今すぐ参加する</span>';
+      joinBtn.innerHTML = isOfficeHost
+        ? '<span>📱</span><span>現場として参加</span>'
+        : '<span>💻</span><span>会社として参加</span>';
       joinBtn.addEventListener('click', () => {
         const userName = el['input-user-name'].value.trim()
           || el['personal-user-name'].textContent.trim()
@@ -2480,7 +2531,8 @@
         if (room.sitePageId) {
           state.selectedSitePageId = room.sitePageId;
         }
-        startSession('guest', room.roomId, room.siteName || '未指定現場', userName);
+        const joinSide = isOfficeHost ? 'field' : 'office';
+        startSession('guest', room.roomId, room.siteName || '未指定現場', userName, joinSide);
       });
 
       item.appendChild(info);
@@ -2511,17 +2563,22 @@
      イベントバインド
   ========================================================== */
   function bindEvents() {
+    bindSideToggleGroup('invite-side-group');
+    bindSideToggleGroup('create-side-group');
+    bindSideToggleGroup('join-side-group');
+
     // 招待カードからの即参加
     el['btn-join-invited'].addEventListener('click', () => {
       const params = new URLSearchParams(window.location.search);
       const roomId = (params.get('room') || '').trim();
       const siteName = (params.get('site') || '未指定現場').trim();
       const userName = el['invite-user-name'].value.trim() || '山田太郎';
+      const side = getSelectedSide('invite-side-group', 'office');
       if (!roomId) {
         showToast('招待ルーム番号が不正です。', 'error');
         return;
       }
-      startSession('guest', roomId, siteName, userName);
+      startSession('guest', roomId, siteName, userName, side);
     });
 
     el['btn-cancel-invite'].addEventListener('click', () => {
@@ -2586,25 +2643,27 @@
       state.selectedEmployeePageId = '';
     });
 
-    // ルーム作成（現場側）
+    // ルーム作成（ホスト）
     el['btn-create-room'].addEventListener('click', () => {
       const siteName = el['input-site-name'].value.trim() || '未指定現場';
       const userName = el['input-user-name'].value.trim() || '山田太郎';
+      const side = getSelectedSide('create-side-group', 'field');
       const roomId = generateRoomId();
-      startSession('host', roomId, siteName, userName);
+      startSession('host', roomId, siteName, userName, side);
     });
 
-    // ルーム参加（事務所・監督員側）
+    // ルーム参加（ゲスト）
     el['btn-join-room'].addEventListener('click', () => {
       const roomId = el['input-room-id'].value.trim();
       if (!roomId) {
-        showToast('現場から届いたルーム番号を入力してください。', 'warn');
+        showToast('相手から届いたルーム番号を入力してください。', 'warn');
         el['input-room-id'].focus();
         return;
       }
       const siteName = el['input-site-name'].value.trim() || '未指定現場';
       const userName = el['input-user-name'].value.trim() || '山田太郎';
-      startSession('guest', roomId, siteName, userName);
+      const side = getSelectedSide('join-side-group', 'office');
+      startSession('guest', roomId, siteName, userName, side);
     });
 
     // 通話上部アクション

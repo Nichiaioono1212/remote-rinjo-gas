@@ -1295,6 +1295,7 @@ function handleRegisterRoom_(payload) {
     siteName: sanitizeText_(payload.siteName || '未指定現場', 80),
     sitePageId: sanitizeText_(payload.sitePageId || '', 64),
     hostName: sanitizeText_(payload.hostName || '山田太郎', 40),
+    hostSide: payload.hostSide === 'office' ? 'office' : 'field',
     status: payload.status === 'connected' ? 'connected' : 'waiting',
     startedTimeStr: timeStr,
     updatedAt: now,

@@ -67,6 +67,14 @@
           >
         </div>
 
+        <div class="form-group">
+          <label class="form-label">あなたの立場（カメラ・画面の初期設定）</label>
+          <div id="invite-side-group" class="side-toggle-group" role="group" aria-label="招待参加時の立場">
+            <button type="button" class="side-toggle-btn is-active" data-side="office">💻 会社・監督員側</button>
+            <button type="button" class="side-toggle-btn" data-side="field">📱 現場側（外カメラ）</button>
+          </div>
+        </div>
+
         <button type="button" id="btn-join-invited" class="btn btn-primary btn-xl btn-block">
           <span>📹</span>
           <span>今すぐ通話に参加する</span>
@@ -82,7 +90,7 @@
         <div class="card-head-row">
           <div class="waiting-rooms-title-wrap">
             <span class="live-dot" aria-hidden="true"></span>
-            <h2 class="card-title">今待機中の現場ルーム（ワンタップで参加）</h2>
+            <h2 class="card-title">今待機中のルーム（ワンタップで参加）</h2>
           </div>
           <button type="button" id="btn-refresh-rooms" class="btn btn-sm btn-secondary">
             <span>🔄</span>
@@ -91,7 +99,7 @@
         </div>
         <div id="waiting-rooms-list" class="waiting-rooms-list"></div>
         <div id="waiting-rooms-empty" class="waiting-rooms-empty">
-          現在待機中の現場ルームはありません。<br>現場側が「ルームを作成する」を押すと、ここに自動で表示されます（10秒ごとに自動更新）。
+          現在待機中のルームはありません。<br>現場側または会社側が「ルームを作成する」を押すと、ここに自動で表示されます（10秒ごとに自動更新）。
         </div>
       </div>
 
@@ -134,14 +142,18 @@
         </div>
 
         <div class="action-grid">
-          <!-- 現場側（ホスト） -->
+          <!-- ルーム作成（ホスト） -->
           <div class="role-box role-host">
             <div class="role-header">
-              <span class="role-emoji">📱</span>
+              <span class="role-emoji">🎬</span>
               <div>
-                <h3>現場側（カメラを映す）</h3>
-                <p>ルームを作成し、招待URLを監督員・事務所へ送ります。</p>
+                <h3>新しくルームを作成する</h3>
+                <p>立場を選んでルームを作成し、相手へ招待URLを送ります。</p>
               </div>
+            </div>
+            <div id="create-side-group" class="side-toggle-group" role="group" aria-label="ルーム作成時の立場">
+              <button type="button" class="side-toggle-btn is-active" data-side="field">📱 現場側で作成</button>
+              <button type="button" class="side-toggle-btn" data-side="office">💻 会社側で作成</button>
             </div>
             <button type="button" id="btn-create-room" class="btn btn-primary btn-xl btn-block">
               <span>🎬</span>
@@ -149,14 +161,18 @@
             </button>
           </div>
 
-          <!-- 事務所・監督員側（ゲスト） -->
+          <!-- ルーム参加（ゲスト） -->
           <div class="role-box role-guest">
             <div class="role-header">
-              <span class="role-emoji">💻</span>
+              <span class="role-emoji">🚪</span>
               <div>
-                <h3>事務所・監督員側（確認・指差し）</h3>
-                <p>現場から届いたルーム番号を入力して参加します。</p>
+                <h3>ルーム番号で参加する</h3>
+                <p>相手から届いたルーム番号を入力して参加します。</p>
               </div>
+            </div>
+            <div id="join-side-group" class="side-toggle-group" role="group" aria-label="ルーム参加時の立場">
+              <button type="button" class="side-toggle-btn is-active" data-side="office">💻 会社側で参加</button>
+              <button type="button" class="side-toggle-btn" data-side="field">📱 現場側で参加</button>
             </div>
             <div class="join-inline">
               <input
@@ -335,7 +351,7 @@
         <div class="waiting-card">
           <div class="waiting-spinner" aria-hidden="true"></div>
           <h3>相手の参加を待っています</h3>
-          <p>下のボタンで招待URLをコピーし、LINEやメールで監督員・事務所へ送ってください。</p>
+          <p>下のボタンで招待URLをコピーし、LINEやメールで相手へ送ってください。</p>
           <div class="waiting-room-code">
             ルーム番号: <strong id="waiting-room-id">-</strong>
           </div>
