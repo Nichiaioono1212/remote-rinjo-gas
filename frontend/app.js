@@ -2593,7 +2593,7 @@
     sortedSites.forEach((site) => {
       const opt = document.createElement('option');
       opt.value = site.id;
-      const prefix = personalSet.has(site.id) ? '★担当 ' : (site.isMain ? '★ ' : '');
+      const prefix = personalSet.has(site.id) ? '★担当 ' : '';
       const suffix = site.shortName && site.shortName !== site.name ? '（' + site.shortName + '）' : '';
       opt.textContent = prefix + site.name + suffix;
       opt.dataset.siteName = site.name;
