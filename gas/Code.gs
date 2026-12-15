@@ -410,6 +410,8 @@ function handleSaveSnapshot_(config, payload) {
         category: category,
         comment: comment,
         hasPointer: hasPointer,
+        blob: blob,
+        mimeType: mimeType,
         fileName: fileName,
         fileUrl: fileUrl,
         directViewUrl: directViewUrl,
@@ -997,6 +999,18 @@ function buildAdaptiveNotionProperties_(dsMeta, titleValue, fields) {
     };
   }
 
+  if (fields.fileUploadId && dbProps['画像'] && dbProps['画像'].type === 'files') {
+    result['画像'] = {
+      files: [
+        {
+          type: 'file_upload',
+          file_upload: { id: fields.fileUploadId },
+          name: fields.fileName || 'snapshot.jpg',
+        },
+      ],
+    };
+  }
+
   const mappings = [
     { names: ['現場名', 'Site'], value: fields.siteName, types: ['rich_text', 'select'] },
     { names: ['記録日時', '日時', '日付', 'Date'], value: fields.timestampIso, types: ['date'] },
@@ -1045,7 +1059,41 @@ function buildAdaptiveNotionProperties_(dsMeta, titleValue, fields) {
 }
 
 /**
- * Notionへスナップショット証跡ページを作成
+ * Notion File Upload API で画像バイナリを直接アップロード
+ */
+function uploadFileToNotion_(config, blob, fileName, mimeType) {
+  const created = notionRequest_(config, '/file_uploads', 'post', {
+    mode: 'single_part',
+    filename: fileName,
+    content_type: mimeType,
+  });
+  const fileUploadId = created && created.id ? created.id : '';
+  if (!fileUploadId) {
+    throw new Error('Notion file_upload ID の取得に失敗しました。');
+  }
+
+  const sendUrl = NOTION_API_BASE + '/file_uploads/' + encodeURIComponent(fileUploadId) + '/send';
+  const sendRes = UrlFetchApp.fetch(sendUrl, {
+    method: 'post',
+    headers: {
+      Authorization: 'Bearer ' + config.notionToken,
+      'Notion-Version': NOTION_API_VERSION,
+    },
+    payload: {
+      file: blob,
+    },
+    muteHttpExceptions: true,
+  });
+  const code = sendRes.getResponseCode();
+  const text = sendRes.getContentText();
+  if (code < 200 || code >= 300) {
+    throw new Error('Notionファイル送信失敗 HTTP ' + code + ': ' + text.slice(0, 240));
+  }
+  return fileUploadId;
+}
+
+/**
+ * Notionへスナップショット証跡ページを作成（画像直接アップロード＋Driveリンク併記）
  */
 function createNotionSnapshotPage_(config, data) {
   const resolved = resolveDataSourceId_(config, config.recordDataSourceId);
@@ -1054,6 +1102,16 @@ function createNotionSnapshotPage_(config, data) {
   const employeePageIds = data.employeePageId
     ? [data.employeePageId]
     : findNotionEmployeePageIds_(config, data.authorName);
+
+  let fileUploadId = '';
+  if (data.blob) {
+    try {
+      fileUploadId = uploadFileToNotion_(config, data.blob, data.fileName, data.mimeType || 'image/jpeg');
+    } catch (uploadErr) {
+      console.warn('Notion画像直接アップロードスキップ:', uploadErr.message);
+    }
+  }
+
   const titleText = '[' + data.category + '] ' + data.siteName + ' (' + data.timestampStr + ')';
   const properties = buildAdaptiveNotionProperties_(dsMeta, titleText, {
     siteName: data.siteName,
@@ -1064,6 +1122,8 @@ function createNotionSnapshotPage_(config, data) {
     category: data.category,
     comment: data.comment,
     fileUrl: data.fileUrl,
+    fileUploadId: fileUploadId,
+    fileName: data.fileName,
     roomId: data.roomId,
   });
 
@@ -1115,15 +1175,27 @@ function createNotionSnapshotPage_(config, data) {
       object: 'block',
       type: 'heading_3',
       heading_3: {
-        rich_text: [{ type: 'text', text: { content: 'Google Drive 証跡写真' } }],
+        rich_text: [{ type: 'text', text: { content: '証跡写真' } }],
       },
     },
-    {
-      object: 'block',
-      type: 'bookmark',
-      bookmark: { url: data.fileUrl },
-    },
   ];
+
+  if (fileUploadId) {
+    children.push({
+      object: 'block',
+      type: 'image',
+      image: {
+        type: 'file_upload',
+        file_upload: { id: fileUploadId },
+      },
+    });
+  }
+
+  children.push({
+    object: 'block',
+    type: 'bookmark',
+    bookmark: { url: data.fileUrl },
+  });
 
   return postNotionPage_(config, resolved.dataSourceId, properties, children);
 }
