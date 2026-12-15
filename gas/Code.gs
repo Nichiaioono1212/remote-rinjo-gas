@@ -20,19 +20,45 @@ const SHEET_NAME_SNAPSHOTS = '臨場記録';
 const SHEET_NAME_MINUTES = 'AI議事録';
 
 /**
+ * Google Drive / スプレッドシートのURLまたはIDからID部分を抽出
+ */
+function extractGoogleId_(val) {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  const folderMatch = s.match(/\/folders\/([a-zA-Z0-9_-]+)/);
+  if (folderMatch) return folderMatch[1];
+  const sheetMatch = s.match(/\/d\/([a-zA-Z0-9_-]+)/);
+  if (sheetMatch) return sheetMatch[1];
+  const idParamMatch = s.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (idParamMatch) return idParamMatch[1];
+  return s;
+}
+
+/**
+ * NotionのURLまたはIDから32桁IDを抽出
+ */
+function extractNotionId_(val) {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  const clean = s.split('?')[0];
+  const hexMatch = clean.match(/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/);
+  return hexMatch ? hexMatch[1] : s;
+}
+
+/**
  * スクリプトプロパティ一括取得
  */
 function getConfig_() {
   const props = PropertiesService.getScriptProperties();
   return {
-    driveRootFolderId: (props.getProperty('DRIVE_ROOT_FOLDER_ID') || '').trim(),
+    driveRootFolderId: extractGoogleId_(props.getProperty('DRIVE_ROOT_FOLDER_ID')),
     apiAccessToken: (props.getProperty('API_ACCESS_TOKEN') || '').trim(),
     driveShareAnyone: (props.getProperty('DRIVE_SHARE_ANYONE') || '').trim().toLowerCase() === 'true',
-    spreadsheetId: (props.getProperty('SPREADSHEET_ID') || '').trim(),
+    spreadsheetId: extractGoogleId_(props.getProperty('SPREADSHEET_ID')),
     notionToken: (props.getProperty('NOTION_TOKEN') || '').trim(),
-    notionDatabaseId: (props.getProperty('NOTION_DATABASE_ID') || '').trim(),
-    siteDatabaseId: (props.getProperty('SITE_DATABASE_ID') || '').trim(),
-    employeeDatabaseId: (props.getProperty('EMPLOYEE_DATABASE_ID') || '').trim(),
+    notionDatabaseId: extractNotionId_(props.getProperty('NOTION_DATABASE_ID')),
+    siteDatabaseId: extractNotionId_(props.getProperty('SITE_DATABASE_ID')),
+    employeeDatabaseId: extractNotionId_(props.getProperty('EMPLOYEE_DATABASE_ID')),
     geminiApiKey: (props.getProperty('GEMINI_API_KEY') || '').trim(),
     geminiModel: (props.getProperty('GEMINI_MODEL') || '').trim(),
   };
